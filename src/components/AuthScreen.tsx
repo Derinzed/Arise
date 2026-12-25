@@ -1,16 +1,14 @@
 import React, { useState } from 'react';
-import { AlertCircle, ArrowRight, Lock, Shield, User as UserIcon } from 'lucide-react';
+import { AlertCircle, ArrowRight, Lock, User as UserIcon } from 'lucide-react';
 import {
   formatAuthError,
-  RESERVED_ADMIN_USERNAME,
-  setupTraditionalAdminAccount,
   signInWithUsernamePassword,
   signUpWithUsernamePassword,
 } from '../firebase/authService';
 import { FIREBASE_PROJECT_ID } from '../firebase/config';
 import { PWAInstallButton } from './PWAInstallButton';
 
-type AuthMode = 'login' | 'signup' | 'admin_setup';
+type AuthMode = 'login' | 'signup';
 
 export const AuthScreen: React.FC = () => {
   const [mode, setMode] = useState<AuthMode>('login');
@@ -25,11 +23,6 @@ export const AuthScreen: React.FC = () => {
     setMode(next);
     setErrorMsg('');
     setNeedsEmailPasswordSetup(false);
-    if (next === 'admin_setup') {
-      setUsername(RESERVED_ADMIN_USERNAME);
-    } else if (username === RESERVED_ADMIN_USERNAME && next === 'signup') {
-      setUsername('');
-    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -37,16 +30,14 @@ export const AuthScreen: React.FC = () => {
     setErrorMsg('');
     setNeedsEmailPasswordSetup(false);
 
-    if ((mode === 'signup' || mode === 'admin_setup') && password !== confirmPassword) {
+    if (mode === 'signup' && password !== confirmPassword) {
       setErrorMsg('Passwords do not match.');
       return;
     }
 
     setLoading(true);
     try {
-      if (mode === 'admin_setup') {
-        await setupTraditionalAdminAccount(password);
-      } else if (mode === 'signup') {
+      if (mode === 'signup') {
         await signUpWithUsernamePassword(username, password);
       } else {
         await signInWithUsernamePassword(username, password);
@@ -130,19 +121,15 @@ export const AuthScreen: React.FC = () => {
           <div className="system-window system-corner rounded-2xl p-6 sm:p-8 space-y-6">
             <div className="space-y-1">
               <h2 className="font-display text-2xl font-bold text-white">
-                {mode === 'login' && 'Hunter Sign In'}
-                {mode === 'signup' && 'Create Hunter Account'}
-                {mode === 'admin_setup' && 'Register Admin Account'}
+                {mode === 'login' ? 'Hunter Sign In' : 'Create Hunter Account'}
               </h2>
               <p className="text-sm text-slate-400">
-                {mode === 'admin_setup'
-                  ? 'Set a password for the reserved "admin" username once to claim and lock Admin Console access in Firestore.'
-                  : 'Username and password only — your progress syncs securely to Firestore.'}
+                Username and password only — your progress syncs securely to Firestore.
               </p>
             </div>
 
             {/* Mode Switch */}
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-900/90 border border-slate-800">
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-900/90 border border-slate-800">
               <button
                 type="button"
                 onClick={() => switchMode('login')}
@@ -165,17 +152,6 @@ export const AuthScreen: React.FC = () => {
               >
                 Create Account
               </button>
-              <button
-                type="button"
-                onClick={() => switchMode('admin_setup')}
-                className={`min-h-[40px] rounded-md text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
-                  mode === 'admin_setup'
-                    ? 'bg-sky-500 text-slate-950 font-semibold'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Admin Setup
-              </button>
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-4">
@@ -184,34 +160,25 @@ export const AuthScreen: React.FC = () => {
                   Username
                 </label>
                 <div className="relative">
-                  {mode === 'admin_setup' ? (
-                    <Shield className="w-4 h-4 text-sky-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  ) : (
-                    <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  )}
+                  <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     id="arise-username"
                     type="text"
                     required
                     minLength={3}
                     maxLength={24}
-                    readOnly={mode === 'admin_setup'}
                     autoComplete="username"
-                    value={mode === 'admin_setup' ? RESERVED_ADMIN_USERNAME : username}
+                    value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="e.g. shadow_monarch or admin"
-                    className={`w-full min-h-[44px] pl-10 pr-4 rounded-lg border text-sm focus:outline-none ${
-                      mode === 'admin_setup'
-                        ? 'bg-slate-900/90 border-sky-400/40 text-sky-200 font-mono cursor-not-allowed'
-                        : 'bg-slate-950/90 border-slate-700 focus:border-sky-400 text-white placeholder:text-slate-500'
-                    }`}
+                    placeholder="e.g. shadow_monarch"
+                    className="w-full min-h-[44px] pl-10 pr-4 rounded-lg border bg-slate-950/90 border-slate-700 focus:border-sky-400 text-sm text-white placeholder:text-slate-500 focus:outline-none"
                   />
                 </div>
               </div>
 
               <div>
                 <label htmlFor="arise-password" className="block text-xs font-medium text-slate-300 mb-1.5">
-                  {mode === 'admin_setup' ? 'Choose Admin Password' : 'Password'}
+                  Password
                 </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -229,7 +196,7 @@ export const AuthScreen: React.FC = () => {
                 </div>
               </div>
 
-              {(mode === 'signup' || mode === 'admin_setup') && (
+              {mode === 'signup' && (
                 <div>
                   <label
                     htmlFor="arise-confirm-password"
@@ -280,20 +247,12 @@ export const AuthScreen: React.FC = () => {
               >
                 {loading
                   ? 'Connecting...'
-                  : mode === 'admin_setup'
-                    ? 'Claim Admin Account'
-                    : mode === 'signup'
-                      ? 'Create Account'
-                      : 'Sign In'}
+                  : mode === 'signup'
+                    ? 'Create Account'
+                    : 'Sign In'}
                 {!loading && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>
-
-            {mode === 'admin_setup' && (
-              <p className="text-xs text-slate-400 leading-relaxed border-t border-slate-800 pt-4">
-                After claiming once, sign in anytime using the <strong className="text-slate-200">Sign In</strong> tab with username <span className="font-mono text-sky-300">admin</span> and your password.
-              </p>
-            )}
           </div>
         </div>
       </main>
