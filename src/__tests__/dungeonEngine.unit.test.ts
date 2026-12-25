@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyDungeonRunOutcome,
+  attemptExplorationChallenge,
+  canLeaveCurrentTile,
   computePlayerCombatStats,
+  equipDungeonAbility,
+  estimateExplorationChance,
+  executeCombatAbilityTurn,
   generateDungeonRun,
+  getCurrentTile,
   getNormalizedDungeonProgress,
-  performGuardTurn,
-  performPowerStrike,
+  moveToAdjacentTile,
   purchaseDungeonShopItem,
-  stepPlayerMoveOrAttack,
+  startTileCombat,
   useDungeonPotion,
 } from '../lib/dungeonEngine';
 import { createInitialHunterProfile } from '../lib/profileMigration';
@@ -22,165 +27,214 @@ function createSeededRng(seed: number): () => number {
   };
 }
 
-describe('Solo Leveling Roguelike Gate Dungeon Engine', () => {
-  it('generates randomized playable dungeons with reachable boss, monsters, chests, and exit portal', () => {
+describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
+  it('generates procedural connected tile dungeons with 1-4 challenges per tile and 4+4 equipped abilities', () => {
     const profile = createInitialHunterProfile('hunter_01', 'sung_jinwoo');
     const runA = generateDungeonRun(profile, 1, createSeededRng(101));
     const runB = generateDungeonRun(profile, 1, createSeededRng(202));
 
     expect(runA.depth).toBe(1);
     expect(runA.gateRank).toBe('E');
-    expect(runA.monsters.some((m) => m.isBoss)).toBe(true);
-    expect(runA.monsters.length).toBeGreaterThanOrEqual(5);
-    expect(runA.pickups.some((p) => p.kind === 'chest')).toBe(true);
-    expect(runA.tiles[runA.portalPos.y][runA.portalPos.x]).toBe('portal');
-    expect(runA.tiles[runA.playerPos.y][runA.playerPos.x]).toBe('floor');
+    expect(runA.equippedExplorationAbilities).toHaveLength(4);
+    expect(runA.equippedCombatAbilities).toHaveLength(4);
 
-    // Different seeds should produce different procedural maps/placements
-    const layoutA = JSON.stringify(runA.tiles) + JSON.stringify(runA.playerPos);
-    const layoutB = JSON.stringify(runB.tiles) + JSON.stringify(runB.playerPos);
+    // Every generated tile has 1 to 4 challenges and Boss tile has the Gate Boss
+    const tiles = runA.grid.flat().filter((t): t is NonNullable<typeof t> => t !== null);
+    expect(tiles.length).toBeGreaterThanOrEqual(8);
+    for (const tile of tiles) {
+      expect(tile.challenges.length).toBeGreaterThanOrEqual(1);
+      expect(tile.challenges.length).toBeLessThanOrEqual(4);
+    }
+
+    const bossTile = runA.grid[runA.bossPos.y][runA.bossPos.x];
+    expect(bossTile?.kind).toBe('boss');
+    expect(bossTile?.challenges.some((c) => c.type === 'combat' && c.monster?.isBoss)).toBe(true);
+
+    // Different seeds produce different procedural dungeon maps
+    const layoutA = JSON.stringify(runA.grid.map((r) => r.map((c) => c?.kind ?? null)));
+    const layoutB = JSON.stringify(runB.grid.map((r) => r.map((c) => c?.kind ?? null)));
     expect(layoutA).not.toBe(layoutB);
   });
 
-  it('scales deeper Gates progressively so under-leveled hunters are overwhelmed without exercise leveling', () => {
-    const lv1 = createInitialHunterProfile('hunter_lv1', 'novice_hunter');
-    const gate1 = generateDungeonRun(lv1, 1, createSeededRng(42));
-    const gate6 = generateDungeonRun(lv1, 6, createSeededRng(42));
+  it('locks tile exit until at least 1 challenge on the current tile is cleared', () => {
+    const profile = createInitialHunterProfile('hunter_02', 'tile_explorer');
+    const run = generateDungeonRun(profile, 1, createSeededRng(42));
+    const startTile = getCurrentTile(run)!;
 
-    const boss1 = gate1.monsters.find((m) => m.isBoss)!;
-    const boss6 = gate6.monsters.find((m) => m.isBoss)!;
-    expect(boss6.maxHp).toBeGreaterThan(boss1.maxHp * 3);
-    expect(boss6.attack).toBeGreaterThan(boss1.attack * 3);
+    // Find an adjacent connected tile
+    const adj = [
+      { x: run.playerPos.x + 1, y: run.playerPos.y },
+      { x: run.playerPos.x - 1, y: run.playerPos.y },
+      { x: run.playerPos.x, y: run.playerPos.y + 1 },
+      { x: run.playerPos.x, y: run.playerPos.y - 1 },
+    ].find((pt) => run.grid[pt.y]?.[pt.x] !== null)!;
 
-    // Lv1 hunter deals minimal damage vs Gate 6 boss while taking lethal blows
-    const lv1Stats = computePlayerCombatStats(lv1);
-    const lv1DmgToBoss6 = Math.max(1, Math.round(lv1Stats.attack - boss6.defense * 0.65));
-    const boss6DmgToLv1 = Math.max(1, Math.round(boss6.attack - lv1Stats.defense * 0.72));
-    const hitsToKillBoss = Math.ceil(boss6.maxHp / lv1DmgToBoss6);
-    const hitsToDie = Math.ceil(lv1Stats.maxHp / boss6DmgToLv1);
-    expect(hitsToKillBoss).toBeGreaterThan(hitsToDie * 4);
+    // Before clearing a challenge, player cannot leave the tile
+    expect(canLeaveCurrentTile(run)).toBe(false);
+    const blockedMove = moveToAdjacentTile(run, adj.x, adj.y).state;
+    expect(blockedMove.playerPos).toEqual(run.playerPos);
+
+    // Clear 1 exploration challenge using matching stat Exploration ability (deterministic roll=0.05)
+    const expCh = startTile.challenges.find((c) => c.type === 'exploration')!;
+    const matchingAb = run.equippedExplorationAbilities.find((a) => a.stat === expCh.focusStat)!;
+    const afterClear = attemptExplorationChallenge(run, expCh.id, matchingAb.id, () => 0.05).state;
+
+    expect(afterClear.challengesCleared).toBe(1);
+    expect(afterClear.goldCollected).toBeGreaterThan(0);
+    expect(canLeaveCurrentTile(afterClear)).toBe(true);
+
+    // Now player can move to the adjacent tile
+    const moved = moveToAdjacentTile(afterClear, adj.x, adj.y).state;
+    expect(moved.playerPos).toEqual(adj);
   });
 
-  it('scales combat power from real-world exercise levels and special exercise-quest weapons & armor', () => {
-    let profile = createInitialHunterProfile('hunter_02', 'iron_striker');
+  it('scales in-game STR/AGI/VIT/END directly from exercises AND equipped Quest + Store gear', () => {
+    let profile = createInitialHunterProfile('hunter_03', 'stat_master');
     const baseStats = computePlayerCombatStats(profile);
 
     // Complete 7 workouts and level up via real exercise XP
     profile = { ...profile, workoutsCompleted: 7 };
     const progressed = applyXpAndProgression(profile, 3500, '2026-12-24').profile;
 
-    // Special quest armor & weapons unlocked by completing daily workouts
+    // Special quest weapons & armor unlocked via workouts
     expect(progressed.unlockedGearIds).toContain('weapon_quest_frostbite');
     expect(progressed.unlockedGearIds).toContain('armor_quest_gatebreaker');
 
-    const equipped: typeof progressed = {
+    // Equip quest gear + Store accessory that adds +VIT
+    const equipped = {
       ...progressed,
       avatar: {
         ...progressed.avatar,
         weaponId: 'weapon_quest_frostbite',
         armorId: 'armor_quest_gatebreaker',
       },
+      dungeon: {
+        ...getNormalizedDungeonProgress(progressed),
+        ownedShopItemIds: ['shop_vitality_ring'],
+        equippedAccessoryId: 'shop_vitality_ring',
+      },
     };
-    const boostedStats = computePlayerCombatStats(equipped);
 
-    expect(boostedStats.attack).toBeGreaterThan(baseStats.attack + 20);
-    expect(boostedStats.defense).toBeGreaterThan(baseStats.defense + 15);
-    expect(boostedStats.maxHp).toBeGreaterThan(baseStats.maxHp + 100);
-    expect(boostedStats.activeWeaponSource).toBe('quest');
-    expect(boostedStats.activeArmorSource).toBe('quest');
+    const boosted = computePlayerCombatStats(equipped);
+    expect(boosted.gearStatBonuses.str).toBeGreaterThanOrEqual(3);
+    expect(boosted.gearStatBonuses.vit).toBeGreaterThanOrEqual(6);
+    expect(boosted.effectiveStats.str).toBeGreaterThan(baseStats.effectiveStats.str);
+    expect(boosted.effectiveStats.agi).toBeGreaterThan(baseStats.effectiveStats.agi);
+    expect(boosted.effectiveStats.vit).toBeGreaterThan(baseStats.effectiveStats.vit);
+    expect(boosted.effectiveStats.end).toBeGreaterThan(baseStats.effectiveStats.end);
+
+    // Higher effective stats directly increase Exploration challenge success probability
+    const runLow = generateDungeonRun(createInitialHunterProfile('low', 'low_user'), 3, createSeededRng(7));
+    const runHigh = generateDungeonRun(equipped, 3, createSeededRng(7));
+    const chLow = getCurrentTile(runLow)!.challenges[0];
+    const chHigh = getCurrentTile(runHigh)!.challenges[0];
+    const abLow = runLow.equippedExplorationAbilities.find((a) => a.stat === chLow.focusStat)!;
+    const abHigh = runHigh.equippedExplorationAbilities.find((a) => a.stat === chHigh.focusStat)!;
+    expect(estimateExplorationChance(runHigh, chHigh, abHigh)).toBeGreaterThan(
+      estimateExplorationChance(runLow, chLow, abLow)
+    );
   });
 
-  it('awards Gold (never XP or levels) on monster kills and supports potions, Power Strike, Guard, and Store purchases', () => {
-    const profile = createInitialHunterProfile('hunter_03', 'gold_seeker');
-    const run = generateDungeonRun(profile, 1, createSeededRng(7));
+  it('unlocks new Exploration & Combat abilities as level increases while enforcing 4+4 (8) equipped cap', () => {
+    const profile = createInitialHunterProfile('hunter_04', 'skill_collector');
+    const prog = getNormalizedDungeonProgress(profile);
 
-    // Place a weak adjacent monster directly beside the player for deterministic combat verification
-    const adjX = run.playerPos.x + 1 < run.width && run.tiles[run.playerPos.y][run.playerPos.x + 1] !== 'wall'
-      ? run.playerPos.x + 1
-      : run.playerPos.x - 1;
-    const dx = adjX - run.playerPos.x;
+    // Level 1 cannot equip Level 4 Titan Pry or Level 3 Mutilate
+    const lockedExp = equipDungeonAbility(prog, 1, 'exp_str_2');
+    expect('error' in lockedExp).toBe(true);
+    const lockedCmb = equipDungeonAbility(prog, 1, 'cmb_str_2');
+    expect('error' in lockedCmb).toBe(true);
 
-    const testRun = {
-      ...run,
+    // Level 5 unlocks Titan Pry (Lv.4 Exploration STR) and Mutilate (Lv.3 Combat STR)
+    const eqExp = equipDungeonAbility(prog, 5, 'exp_str_2');
+    expect('next' in eqExp).toBe(true);
+    if ('next' in eqExp) {
+      expect(eqExp.next.equippedExplorationAbilityIds).toHaveLength(4);
+      expect(eqExp.next.equippedExplorationAbilityIds).toContain('exp_str_2');
+      expect(eqExp.next.equippedExplorationAbilityIds).not.toContain('exp_str_1');
+
+      const eqCmb = equipDungeonAbility(eqExp.next, 5, 'cmb_str_2');
+      expect('next' in eqCmb).toBe(true);
+      if ('next' in eqCmb) {
+        expect(eqCmb.next.equippedCombatAbilityIds).toHaveLength(4);
+        expect(eqCmb.next.equippedCombatAbilityIds).toContain('cmb_str_2');
+        expect(eqCmb.next.equippedCombatAbilityIds).not.toContain('cmb_str_1');
+      }
+    }
+  });
+
+  it('runs turn-based in-tile combat using the 4 stat-linked Combat abilities, awards Gold only, and scales deeper Gates steeply', () => {
+    const profile = createInitialHunterProfile('hunter_05', 'gate_slayer');
+    const gate1 = generateDungeonRun(profile, 1, createSeededRng(15));
+    const gate6 = generateDungeonRun(profile, 6, createSeededRng(15));
+
+    // Verify silent exponential scaling at deeper Gates
+    const boss1 = gate1.grid[gate1.bossPos.y][gate1.bossPos.x]!.challenges.find(
+      (c) => c.monster?.isBoss
+    )!.monster!;
+    const boss6 = gate6.grid[gate6.bossPos.y][gate6.bossPos.x]!.challenges.find(
+      (c) => c.monster?.isBoss
+    )!.monster!;
+    expect(boss6.maxHp).toBeGreaterThan(boss1.maxHp * 3);
+    expect(boss6.attack).toBeGreaterThan(boss1.attack * 3);
+
+    // Move player directly to Boss tile for deterministic turn-based combat verification
+    const bossRun = {
+      ...gate1,
+      playerPos: gate1.bossPos,
       playerHp: 60,
       playerStamina: 30,
-      monsters: [
-        {
-          id: 'test_mob',
-          name: 'Gate Goblin',
-          glyph: 'G',
-          isBoss: true,
-          x: adjX,
-          y: run.playerPos.y,
-          hp: 10,
-          maxHp: 10,
-          attack: 12,
-          defense: 1,
-          goldDrop: 50,
-          turnCounter: 0,
-          charging: false,
-        },
-      ],
     };
+    const bossTile = getCurrentTile(bossRun)!;
+    const bossChallenge = bossTile.challenges.find((c) => c.monster?.isBoss)!;
 
-    // Potions heal HP & Stamina immediately
-    const healed = useDungeonPotion(testRun, 'health').state;
+    // Potions heal HP & Stamina
+    const healed = useDungeonPotion(bossRun, 'health').state;
     expect(healed.playerHp).toBeGreaterThan(60);
-    expect(healed.healthPotions).toBe(testRun.healthPotions - 1);
-
     const energized = useDungeonPotion(healed, 'stamina').state;
     expect(energized.playerStamina).toBeGreaterThan(30);
-    expect(energized.staminaPotions).toBe(testRun.staminaPotions - 1);
 
-    // Guard restores stamina
-    const guarded = performGuardTurn(
-      { ...energized, playerStamina: 20, monsters: [] },
-      createSeededRng(5)
-    ).state;
-    expect(guarded.playerStamina).toBe(38);
+    // Start turn-based combat inside tile (locks tile exit during combat)
+    let battle = startTileCombat(energized, bossChallenge.id).state;
+    expect(battle.activeCombatChallengeId).toBe(bossChallenge.id);
+    expect(canLeaveCurrentTile(battle)).toBe(false);
 
-    // Power Strike slays adjacent boss, unlocks exit portal, and awards Gold only
-    const afterStrike = performPowerStrike(energized, createSeededRng(9)).state;
-    expect(afterStrike.monstersSlain).toBe(1);
-    expect(afterStrike.goldCollected).toBe(50);
-    expect(afterStrike.portalUnlocked).toBe(true);
+    // Execute Combat abilities across turns until Boss falls (weaken boss HP slightly for clean victory check)
+    battle = {
+      ...battle,
+      grid: battle.grid.map((row, ry) =>
+        row.map((cell, rx) =>
+          cell && rx === battle.bossPos.x && ry === battle.bossPos.y
+            ? {
+                ...cell,
+                challenges: cell.challenges.map((c) =>
+                  c.id === bossChallenge.id && c.monster
+                    ? { ...c, monster: { ...c.monster, hp: 14, maxHp: 14 } }
+                    : c
+                ),
+              }
+            : cell
+        )
+      ),
+    };
 
-    // Move onto unlocked portal clears Gate and adds clear bounty gold
-    const onPortal = stepPlayerMoveOrAttack(
-      {
-        ...afterStrike,
-        playerPos: { x: afterStrike.portalPos.x - dx, y: afterStrike.portalPos.y },
-        tiles: afterStrike.tiles.map((r, ry) =>
-          r.map((t, rx) =>
-            rx === afterStrike.portalPos.x - dx && ry === afterStrike.portalPos.y ? 'floor' : t
-          )
-        ),
-      },
-      dx,
-      0,
-      createSeededRng(11)
-    ).state;
-    expect(onPortal.status).toBe('victory');
-    expect(onPortal.goldCollected).toBeGreaterThan(50);
+    const strAbility = battle.equippedCombatAbilities.find((a) => a.stat === 'str')!;
+    const afterVictory = executeCombatAbilityTurn(battle, strAbility.id, () => 0.1).state;
+    expect(afterVictory.status).toBe('victory');
+    expect(afterVictory.activeCombatChallengeId).toBeNull();
+    expect(afterVictory.monstersSlain).toBe(1);
+    expect(afterVictory.goldCollected).toBeGreaterThan(bossChallenge.goldReward);
 
-    // Persist outcome -> updates gold & highestGateCleared ONLY (no XP/level fields exist on DungeonProgress)
-    const saved = applyDungeonRunOutcome(getNormalizedDungeonProgress(profile), onPortal);
+    // Outcome persists Gold + highestGateCleared only (never XP/levels)
+    const saved = applyDungeonRunOutcome(getNormalizedDungeonProgress(profile), afterVictory);
     expect(saved.highestGateCleared).toBe(1);
-    expect(saved.gold).toBe(onPortal.goldCollected);
+    expect(saved.gold).toBe(afterVictory.goldCollected);
 
-    // Spend Gold in the in-game Store for a Health Potion and basic weapon
-    const buyPotion = purchaseDungeonShopItem({ ...saved, gold: 200 }, 'potion_health');
-    expect('next' in buyPotion).toBe(true);
-    if ('next' in buyPotion) {
-      expect(buyPotion.next.gold).toBe(165);
-      expect(buyPotion.next.healthPotions).toBe(saved.healthPotions + 1);
-
-      const buyDagger = purchaseDungeonShopItem(buyPotion.next, 'shop_iron_dagger');
-      expect('next' in buyDagger).toBe(true);
-      if ('next' in buyDagger) {
-        expect(buyDagger.next.ownedShopItemIds).toContain('shop_iron_dagger');
-        expect(buyDagger.next.equippedShopWeaponId).toBe('shop_iron_dagger');
-      }
+    // Store purchase still works cleanly
+    const buyRing = purchaseDungeonShopItem({ ...saved, gold: 200 }, 'shop_vitality_ring');
+    expect('next' in buyRing).toBe(true);
+    if ('next' in buyRing) {
+      expect(buyRing.next.equippedAccessoryId).toBe('shop_vitality_ring');
     }
   });
 });

@@ -2,12 +2,14 @@ import React, { useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Sparkles } from 'lucide-react';
 import {
   DAY_OF_WEEK_LABELS,
+  EQUIPMENT_OPTIONS,
   FITNESS_GOALS,
   FITNESS_LEVEL_CONFIG,
 } from '../data/config/progression';
 import { EXERCISE_BY_ID } from '../data/exercises';
 import { getPhysiquePrescription } from '../lib/workoutGenerator';
 import type {
+  EquipmentType,
   FitnessGoalId,
   FitnessLevel,
   Gender,
@@ -25,6 +27,7 @@ interface Props {
     age: number;
     unitSystem: UnitSystem;
     fitnessLevel: FitnessLevel;
+    equipmentType: EquipmentType;
     goals: FitnessGoalId[];
     offDays: number[];
   }) => Promise<void>;
@@ -43,6 +46,9 @@ export const OnboardingFlow: React.FC<Props> = ({ profile, saving, onComplete })
   const [heightFeet, setHeightFeet] = useState<number>(Math.floor(initialTotalInches / 12));
   const [heightInches, setHeightInches] = useState<number>(initialTotalInches % 12);
   const [fitnessLevel, setFitnessLevel] = useState<FitnessLevel>(profile.fitnessLevel || 'beginner');
+  const [equipmentType, setEquipmentType] = useState<EquipmentType>(
+    profile.equipmentType || 'bodyweight_only'
+  );
   const [goals, setGoals] = useState<FitnessGoalId[]>(
     profile.goals.length > 0 ? profile.goals : ['general_fitness']
   );
@@ -63,8 +69,9 @@ export const OnboardingFlow: React.FC<Props> = ({ profile, saving, onComplete })
       heightCm: computedHeightCm,
       level: profile.level,
       fitnessLevel,
+      equipmentType,
     });
-  }, [goals, unitSystem, weightInput, heightCm, heightFeet, heightInches, profile.level, fitnessLevel]);
+  }, [goals, unitSystem, weightInput, heightCm, heightFeet, heightInches, profile.level, fitnessLevel, equipmentType]);
 
   const handleUnitToggle = (next: UnitSystem) => {
     if (next === unitSystem) return;
@@ -134,6 +141,7 @@ export const OnboardingFlow: React.FC<Props> = ({ profile, saving, onComplete })
         age: Math.round(age),
         unitSystem,
         fitnessLevel,
+        equipmentType,
         goals,
         offDays,
       });
@@ -329,6 +337,35 @@ export const OnboardingFlow: React.FC<Props> = ({ profile, saving, onComplete })
                     >
                       <p className="text-sm font-semibold text-white">{cfg.label}</p>
                       <p className="text-xs text-slate-400 mt-1">{cfg.description}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <span className="block text-xs font-medium text-slate-300 mb-2">
+                Available Equipment
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {EQUIPMENT_OPTIONS.map((opt) => {
+                  const active = equipmentType === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setEquipmentType(opt.id)}
+                      className={`text-left p-3.5 rounded-xl border transition-colors flex items-start justify-between gap-3 ${
+                        active
+                          ? 'border-sky-400 bg-sky-500/15'
+                          : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-sm font-semibold text-white">{opt.label}</p>
+                        <p className="text-xs text-slate-400 mt-0.5">{opt.summary}</p>
+                      </div>
+                      {active && <Check className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />}
                     </button>
                   );
                 })}

@@ -1,6 +1,7 @@
 export type Gender = 'male' | 'female' | 'non-binary' | 'prefer-not-to-say';
 export type UnitSystem = 'imperial' | 'metric';
 export type FitnessLevel = 'beginner' | 'novice' | 'intermediate' | 'advanced';
+export type EquipmentType = 'bodyweight_only' | 'pull_up_bar' | 'dumbbells' | 'full_gym';
 export type ExerciseCategory = 'bodyweight' | 'cardio' | 'weights';
 export type ExerciseMetricType = 'reps' | 'seconds' | 'km';
 export type FitnessGoalId =
@@ -130,6 +131,7 @@ export interface DungeonShopItem {
   cost: number;
   description: string;
   accentColor: string;
+  statBonus?: Partial<HunterStats>;
   effect?: {
     healPercent?: number;
     staminaPercent?: number;
@@ -152,6 +154,8 @@ export interface DungeonProgress {
   equippedShopWeaponId: string;
   equippedShopArmorId: string;
   equippedAccessoryId: string;
+  equippedExplorationAbilityIds?: string[];
+  equippedCombatAbilityIds?: string[];
 }
 
 export interface LevelUpReward {
@@ -258,6 +262,7 @@ export interface HunterProfile {
   age: number;
   unitSystem: UnitSystem;
   fitnessLevel: FitnessLevel;
+  equipmentType?: EquipmentType;
   goals: FitnessGoalId[];
   offDays: number[];
   level: number;

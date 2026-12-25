@@ -2,11 +2,17 @@ import React, { useMemo, useState } from 'react';
 import { Check, Sparkles, X } from 'lucide-react';
 import {
   DAY_OF_WEEK_LABELS,
+  EQUIPMENT_OPTIONS,
   FITNESS_GOALS,
   WEEKLY_FEEDBACK_CONFIG,
 } from '../data/config/progression';
 import { getPhysiquePrescription } from '../lib/workoutGenerator';
-import type { FitnessGoalId, HunterProfile, WeeklyFeedbackOption } from '../types/arise';
+import type {
+  EquipmentType,
+  FitnessGoalId,
+  HunterProfile,
+  WeeklyFeedbackOption,
+} from '../types/arise';
 
 interface Props {
   currentMonthNumber: number;
@@ -18,6 +24,7 @@ interface Props {
     feedbackNote: string;
     offDays: number[];
     goals: FitnessGoalId[];
+    equipmentType: EquipmentType;
   }) => Promise<void>;
   onClose: () => void;
 }
@@ -40,14 +47,17 @@ export const NextMonthModal: React.FC<Props> = ({
   const [weeklyFeedback, setWeeklyFeedback] = useState<WeeklyFeedbackOption>('just_right');
   const [feedbackNote, setFeedbackNote] = useState('');
   const [offDays, setOffDays] = useState<number[]>(defaultOffDays);
+  const [equipmentType, setEquipmentType] = useState<EquipmentType>(
+    profile.equipmentType || 'full_gym'
+  );
   const [goals, setGoals] = useState<FitnessGoalId[]>(
     profile.goals.length > 0 ? profile.goals : ['general_fitness']
   );
 
   const physiquePreview = useMemo(() => {
     if (!goals.includes('physical_appearance')) return null;
-    return getPhysiquePrescription(profile);
-  }, [goals, profile]);
+    return getPhysiquePrescription({ ...profile, equipmentType });
+  }, [goals, profile, equipmentType]);
 
   const toggleGoal = (goalId: FitnessGoalId) => {
     setGoals((prev) => {
@@ -74,6 +84,7 @@ export const NextMonthModal: React.FC<Props> = ({
       feedbackNote,
       offDays,
       goals,
+      equipmentType,
     });
     onClose();
   };
@@ -191,11 +202,38 @@ export const NextMonthModal: React.FC<Props> = ({
           )}
         </div>
 
+        {/* Equipment Selection */}
+        <div className="space-y-2.5">
+          <span className="block text-xs font-semibold text-slate-300">
+            3. Available Equipment for Month {currentMonthNumber + 1}
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {EQUIPMENT_OPTIONS.map((opt) => {
+              const selected = equipmentType === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setEquipmentType(opt.id)}
+                  className={`text-left p-2.5 rounded-xl border transition-colors flex items-center justify-between gap-2 ${
+                    selected
+                      ? 'border-sky-400 bg-sky-500/15'
+                      : 'border-slate-800 bg-slate-950/75 hover:border-slate-700'
+                  }`}
+                >
+                  <span className="text-xs font-semibold text-white">{opt.label}</span>
+                  {selected && <Check className="w-3.5 h-3.5 text-sky-300 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Off Days Selection */}
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-300">
-              3. Pick Off Days for Month {currentMonthNumber + 1} (up to 4/week)
+              4. Pick Off Days for Month {currentMonthNumber + 1} (up to 4/week)
             </span>
             <span className="text-xs font-mono text-sky-300">{offDays.length} off days</span>
           </div>

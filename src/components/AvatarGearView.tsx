@@ -4,6 +4,7 @@ import { ACHIEVEMENTS_CATALOG } from '../data/config/achievements';
 import { GEAR_CATALOG } from '../data/config/gear';
 import {
   DAY_OF_WEEK_LABELS,
+  EQUIPMENT_OPTIONS,
   FITNESS_GOALS,
   FITNESS_LEVEL_CONFIG,
   getRankForLevel,
@@ -13,6 +14,7 @@ import type { DeviceNotificationState } from '../lib/questNotifications';
 import { getPhysiquePrescription } from '../lib/workoutGenerator';
 import type {
   AvatarConfig,
+  EquipmentType,
   FitnessGoalId,
   FitnessLevel,
   GearSlot,
@@ -29,6 +31,7 @@ export interface ProfileSettingsUpdatePayload {
   weightKg: number;
   heightCm: number;
   fitnessLevel: FitnessLevel;
+  equipmentType: EquipmentType;
   goals: FitnessGoalId[];
   offDays: number[];
   recalibrateUpcoming: boolean;
@@ -79,6 +82,9 @@ export const AvatarGearView: React.FC<Props> = ({
   const [heightFeet, setHeightFeet] = useState<number>(Math.floor(initialTotalInches / 12));
   const [heightInches, setHeightInches] = useState<number>(initialTotalInches % 12);
   const [fitnessLevel, setFitnessLevel] = useState<FitnessLevel>(profile.fitnessLevel || 'beginner');
+  const [equipmentType, setEquipmentType] = useState<EquipmentType>(
+    profile.equipmentType || 'full_gym'
+  );
   const [goalDraft, setGoalDraft] = useState<FitnessGoalId[]>(
     profile.goals.length > 0 ? profile.goals : ['general_fitness']
   );
@@ -86,6 +92,8 @@ export const AvatarGearView: React.FC<Props> = ({
   const [recalibrateUpcoming, setRecalibrateUpcoming] = useState(true);
   const [settingsSavedBanner, setSettingsSavedBanner] = useState(false);
   const [saveError, setSaveError] = useState('');
+
+  const equipmentChanged = (profile.equipmentType || 'full_gym') !== equipmentType;
 
   const unlockedSet = new Set(profile.unlockedGearIds);
   const revokedSet = new Set(profile.revokedGearIds);
@@ -110,8 +118,9 @@ export const AvatarGearView: React.FC<Props> = ({
       heightCm: computedDraftHeightCm,
       level: profile.level,
       fitnessLevel,
+      equipmentType,
     });
-  }, [goalDraft, computedDraftWeightKg, computedDraftHeightCm, profile.level, fitnessLevel]);
+  }, [goalDraft, computedDraftWeightKg, computedDraftHeightCm, profile.level, fitnessLevel, equipmentType]);
 
   const handleUnitToggle = (next: UnitSystem) => {
     if (next === unitSystem) return;
@@ -179,6 +188,7 @@ export const AvatarGearView: React.FC<Props> = ({
         weightKg: computedDraftWeightKg,
         heightCm: computedDraftHeightCm,
         fitnessLevel,
+        equipmentType,
         goals: goalDraft,
         offDays: offDaysDraft,
         recalibrateUpcoming,
@@ -698,6 +708,49 @@ export const AvatarGearView: React.FC<Props> = ({
               </div>
             </div>
 
+            {/* Available Equipment */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="block text-xs font-semibold text-slate-300">
+                  Available Equipment
+                </span>
+                {equipmentChanged && (
+                  <span className="text-[11px] font-mono text-sky-300">
+                    Remaining month quests will regenerate on save
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {EQUIPMENT_OPTIONS.map((opt) => {
+                  const active = equipmentType === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setSettingsSavedBanner(false);
+                        setSaveError('');
+                        setEquipmentType(opt.id);
+                      }}
+                      className={`text-left p-3 rounded-xl border transition-colors flex items-start justify-between gap-2.5 ${
+                        active
+                          ? 'border-sky-400 bg-sky-500/15'
+                          : 'border-slate-800 bg-slate-950/75 hover:border-slate-700'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-xs font-semibold text-white">{opt.label}</p>
+                        <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                          {opt.summary}
+                        </p>
+                      </div>
+                      {active && <Check className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Training Goals */}
             <div className="space-y-2.5">
               <span className="block text-xs font-semibold text-slate-300">
@@ -791,14 +844,15 @@ export const AvatarGearView: React.FC<Props> = ({
             <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
-                checked={recalibrateUpcoming}
+                checked={recalibrateUpcoming || equipmentChanged}
+                disabled={equipmentChanged}
                 onChange={(e) => setRecalibrateUpcoming(e.target.checked)}
-                className="mt-0.5 rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-sky-500"
+                className="mt-0.5 rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-sky-500 disabled:opacity-75"
               />
               <span>
-                Recalibrate upcoming unstarted days in my active month using these updated profile
-                settings &amp; off days (past, completed, in-progress, and manually edited days stay
-                untouched).
+                {equipmentChanged
+                  ? 'Equipment changed: saving will automatically regenerate all remaining uncompleted days in your active month to match your available equipment.'
+                  : 'Recalibrate upcoming unstarted days in my active month using these updated profile settings & off days (past, completed, in-progress, and manually edited days stay untouched).'}
               </span>
             </label>
 

@@ -35,6 +35,7 @@ export const DUNGEON_SHOP_ITEMS: DungeonShopItem[] = [
     cost: 85,
     description: 'Basic guild-issue iron blade. Reliable starter steel before quest weapons.',
     accentColor: '#94A3B8',
+    statBonus: { str: 1, agi: 1 },
     effect: { attack: 4 },
   },
   {
@@ -44,6 +45,7 @@ export const DUNGEON_SHOP_ITEMS: DungeonShopItem[] = [
     cost: 220,
     description: 'Standard balanced steel sword sold at the Hunter Association store.',
     accentColor: '#CBD5E1',
+    statBonus: { str: 2, agi: 1 },
     effect: { attack: 7 },
   },
   {
@@ -53,6 +55,7 @@ export const DUNGEON_SHOP_ITEMS: DungeonShopItem[] = [
     cost: 95,
     description: 'Basic padded hunter armor offering modest protection in early Gates.',
     accentColor: '#94A3B8',
+    statBonus: { vit: 1 },
     effect: { defense: 3, maxHp: 16 },
   },
   {
@@ -62,6 +65,7 @@ export const DUNGEON_SHOP_ITEMS: DungeonShopItem[] = [
     cost: 240,
     description: 'Interlocking steel rings providing sturdy baseline defense.',
     accentColor: '#CBD5E1',
+    statBonus: { vit: 2, end: 1 },
     effect: { defense: 5, maxHp: 30 },
   },
   {
@@ -69,8 +73,9 @@ export const DUNGEON_SHOP_ITEMS: DungeonShopItem[] = [
     name: 'Novice Vitality Ring',
     category: 'accessory',
     cost: 150,
-    description: 'Mana-etched silver ring that raises Max HP while exploring Gates.',
+    description: 'Mana-etched silver ring that raises Vitality and Max HP inside Gates.',
     accentColor: '#34D399',
+    statBonus: { vit: 2 },
     effect: { maxHp: 22, defense: 1 },
   },
   {
@@ -78,8 +83,9 @@ export const DUNGEON_SHOP_ITEMS: DungeonShopItem[] = [
     name: "Runner's Stamina Charm",
     category: 'accessory',
     cost: 165,
-    description: 'Featherweight pendant expanding Stamina reserves for Power Strikes.',
+    description: 'Featherweight pendant expanding Agility and Endurance inside Gates.',
     accentColor: '#22D3EE',
+    statBonus: { end: 2, agi: 1 },
     effect: { maxStamina: 20, attack: 2 },
   },
 ];

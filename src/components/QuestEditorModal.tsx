@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { AlertCircle, Plus, Search, Trash2, X } from 'lucide-react';
 import { EXERCISE_BY_ID, EXERCISE_LIBRARY } from '../data/exercises';
-import { calculateExerciseTarget } from '../lib/workoutGenerator';
+import {
+  calculateExerciseTarget,
+  isExerciseAllowedForEquipment,
+} from '../lib/workoutGenerator';
 import type { DailyQuestDay, DailyQuestExercise, HunterProfile } from '../types/arise';
 
 interface Props {
@@ -26,22 +29,25 @@ export const QuestEditorModal: React.FC<Props> = ({
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'bodyweight' | 'cardio' | 'weights'>(
     'all'
   );
+  const [matchEquipmentOnly, setMatchEquipmentOnly] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   const draftIds = useMemo(() => new Set(draft.map((d) => d.exerciseId)), [draft]);
+  const equipmentType = profile.equipmentType ?? 'full_gym';
 
   const availableToAdd = useMemo(() => {
     const q = search.trim().toLowerCase();
     return EXERCISE_LIBRARY.filter((ex) => {
       if (draftIds.has(ex.id)) return false;
+      if (matchEquipmentOnly && !isExerciseAllowedForEquipment(ex, equipmentType)) return false;
       if (categoryFilter !== 'all' && ex.category !== categoryFilter) return false;
       if (q && !ex.name.toLowerCase().includes(q) && !ex.muscleGroups.join(' ').toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [draftIds, search, categoryFilter]);
+  }, [draftIds, search, categoryFilter, matchEquipmentOnly, equipmentType]);
 
   const handleRemove = (exerciseId: string) => {
     if (draft.length <= 1) {
@@ -189,7 +195,18 @@ export const QuestEditorModal: React.FC<Props> = ({
 
           {/* Add From Registered Exercise Library */}
           <div className="space-y-3">
-            <h4 className="text-sm font-semibold text-sky-300">Add Registered Exercises</h4>
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-sm font-semibold text-sky-300">Add Registered Exercises</h4>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={matchEquipmentOnly}
+                  onChange={(e) => setMatchEquipmentOnly(e.target.checked)}
+                  className="rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-sky-500"
+                />
+                My equipment only
+              </label>
+            </div>
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input

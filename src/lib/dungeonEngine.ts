@@ -1,18 +1,27 @@
 import {
+  ABILITY_BY_ID,
+  type AbilityCategory,
+  type AbilityStat,
+  DEFAULT_EQUIPPED_COMBAT_IDS,
+  DEFAULT_EQUIPPED_EXPLORATION_IDS,
+  type DungeonAbility,
+  resolveEquippedAbilities,
+} from '../data/config/abilities';
+import {
   GATE_THEMES,
   getGateThemeForDepth,
   SHOP_ITEM_BY_ID,
 } from '../data/config/dungeon';
 import { GEAR_BY_ID } from '../data/config/gear';
 import { DEFAULT_DUNGEON_PROGRESS } from './profileMigration';
-import type { DungeonProgress, HunterProfile, HunterRank } from '../types/arise';
+import type {
+  DungeonProgress,
+  HunterProfile,
+  HunterRank,
+  HunterStats,
+} from '../types/arise';
 
-export const DUNGEON_WIDTH = 13;
-export const DUNGEON_HEIGHT = 11;
-export const POWER_STRIKE_STAMINA_COST = 18;
-
-export type TileKind = 'wall' | 'floor' | 'portal';
-export type VisibilityState = 'unexplored' | 'explored' | 'visible';
+export const DUNGEON_GRID_SIZE = 5;
 
 export interface GridPoint {
   x: number;
@@ -24,8 +33,6 @@ export interface DungeonMonster {
   name: string;
   glyph: string;
   isBoss: boolean;
-  x: number;
-  y: number;
   hp: number;
   maxHp: number;
   attack: number;
@@ -33,18 +40,39 @@ export interface DungeonMonster {
   goldDrop: number;
   turnCounter: number;
   charging: boolean;
+  recommendedStat: AbilityStat;
 }
 
-export interface DungeonPickup {
+export interface TileChallenge {
   id: string;
-  kind: 'chest' | 'shrine';
+  type: 'exploration' | 'combat';
+  title: string;
+  description: string;
+  focusStat: AbilityStat;
+  difficultyRating: number;
+  hazardDamage: number;
+  goldReward: number;
+  cleared: boolean;
+  monster?: DungeonMonster;
+}
+
+export type DungeonTileKind = 'entrance' | 'chamber' | 'treasure' | 'boss';
+
+export interface DungeonTileNode {
+  id: string;
   x: number;
   y: number;
-  goldAmount: number;
-  opened: boolean;
+  name: string;
+  kind: DungeonTileKind;
+  visited: boolean;
+  revealed: boolean;
+  challenges: TileChallenge[];
 }
 
 export interface PlayerCombatStats {
+  baseStats: HunterStats;
+  gearStatBonuses: HunterStats;
+  effectiveStats: HunterStats;
   maxHp: number;
   maxStamina: number;
   attack: number;
@@ -74,23 +102,23 @@ export interface DungeonRunState {
   accentHex: string;
   floorHex: string;
   wallHex: string;
-  width: number;
-  height: number;
-  tiles: TileKind[][];
-  visibility: VisibilityState[][];
+  gridSize: number;
+  grid: Array<Array<DungeonTileNode | null>>;
   playerPos: GridPoint;
-  portalPos: GridPoint;
-  portalUnlocked: boolean;
+  bossPos: GridPoint;
+  playerLevel: number;
   playerHp: number;
   playerMaxHp: number;
   playerStamina: number;
   playerMaxStamina: number;
-  guarding: boolean;
   stats: PlayerCombatStats;
-  monsters: DungeonMonster[];
-  pickups: DungeonPickup[];
+  equippedExplorationAbilities: DungeonAbility[];
+  equippedCombatAbilities: DungeonAbility[];
+  activeCombatChallengeId: string | null;
+  combatTurnNumber: number;
   goldCollected: number;
   monstersSlain: number;
+  challengesCleared: number;
   turnsElapsed: number;
   healthPotions: number;
   greaterHealthPotions: number;
@@ -100,19 +128,221 @@ export interface DungeonRunState {
   nextLogId: number;
 }
 
+export type DungeonEventType =
+  | 'step'
+  | 'hit'
+  | 'crit'
+  | 'hurt'
+  | 'gold'
+  | 'potion'
+  | 'guard'
+  | 'victory'
+  | 'defeat';
+
+export interface DungeonStepResult {
+  state: DungeonRunState;
+  events: DungeonEventType[];
+}
+
+interface ExplorationChallengeTemplate {
+  stat: AbilityStat;
+  title: string;
+  description: string;
+  goldMul: number;
+}
+
+const EXPLORATION_CHALLENGE_TEMPLATES: ExplorationChallengeTemplate[] = [
+  // STR
+  {
+    stat: 'str',
+    title: 'Collapsed Obsidian Rubble',
+    description: 'Massive stone slabs seal a hidden cache along the corridor.',
+    goldMul: 1.0,
+  },
+  {
+    stat: 'str',
+    title: 'Sealed Mana Vault',
+    description: 'A heavy iron coffer bound by rusted Gate chains.',
+    goldMul: 1.25,
+  },
+  {
+    stat: 'str',
+    title: 'Jammed Iron Portcullis',
+    description: 'Heave the reinforced gate grille upward to secure the chamber.',
+    goldMul: 0.95,
+  },
+  // AGI
+  {
+    stat: 'agi',
+    title: 'Rune-Laser Snare',
+    description: 'Sweeping crimson mana beams criss-cross the vault floor.',
+    goldMul: 1.1,
+  },
+  {
+    stat: 'agi',
+    title: 'Collapsing Chasm Ledge',
+    description: 'Crumbling stone footholds span a narrow mana fissure.',
+    goldMul: 1.0,
+  },
+  {
+    stat: 'agi',
+    title: 'Phantom Tripwire Chest',
+    description: 'Disarm hairline mana wires guarding a hunter supply satchel.',
+    goldMul: 1.25,
+  },
+  // VIT
+  {
+    stat: 'vit',
+    title: 'Venomous Miasma Pocket',
+    description: 'Thick dungeon toxins linger around a glowing crystal vein.',
+    goldMul: 1.05,
+  },
+  {
+    stat: 'vit',
+    title: 'Cursed Blood Ward',
+    description: 'Withstand a pulsing necrotic seal to claim the relics beneath.',
+    goldMul: 1.2,
+  },
+  {
+    stat: 'vit',
+    title: 'Freezing Mana Fog',
+    description: 'Sub-zero vapors chill the chamber around an abandoned pack.',
+    goldMul: 1.0,
+  },
+  // END
+  {
+    stat: 'end',
+    title: 'High-Gravity Pressure Zone',
+    description: 'Crushing mana density weighs down every stride across the hall.',
+    goldMul: 1.05,
+  },
+  {
+    stat: 'end',
+    title: 'Sapping Vortex Corridor',
+    description: 'Push steadily against draining currents to harvest mana shards.',
+    goldMul: 1.15,
+  },
+  {
+    stat: 'end',
+    title: 'Shifting Labyrinth Stairs',
+    description: 'Outlast a looping runic ascent hiding a supply cache.',
+    goldMul: 1.2,
+  },
+];
+
+const CHAMBER_NAMES = [
+  'Shattered Vestibule',
+  'Runed Corridor',
+  'Sunken Armory',
+  'Crystal Conduit',
+  'Echoing Gallery',
+  'Collapsed Vault',
+  'Shadow Cloister',
+  'Mana Conduit Hall',
+  'Obsidian Crossing',
+  'Whispering Crypt',
+  'Rift Antechamber',
+  'Cursed Barracks',
+];
+
+const TREASURE_CHAMBER_NAMES = [
+  'Gilded Mana Treasury',
+  'Forgotten Supply Vault',
+  'Relic Chamber',
+];
+
+function randInt(min: number, max: number, rng: () => number): number {
+  return Math.floor(rng() * (max - min + 1)) + min;
+}
+
+function pickRandom<T>(items: T[], rng: () => number): T {
+  return items[Math.floor(rng() * items.length)];
+}
+
+function addStats(target: HunterStats, bonus?: Partial<HunterStats>): void {
+  if (!bonus) return;
+  target.str += bonus.str ?? 0;
+  target.agi += bonus.agi ?? 0;
+  target.vit += bonus.vit ?? 0;
+  target.end += bonus.end ?? 0;
+}
+
 export function getNormalizedDungeonProgress(profile: HunterProfile): DungeonProgress {
+  const raw = profile.dungeon;
+  const exploration = resolveEquippedAbilities(
+    profile.level,
+    'exploration',
+    raw?.equippedExplorationAbilityIds
+  ).map((a) => a.id);
+  const combat = resolveEquippedAbilities(
+    profile.level,
+    'combat',
+    raw?.equippedCombatAbilityIds
+  ).map((a) => a.id);
+
   return {
     ...DEFAULT_DUNGEON_PROGRESS,
-    ...(profile.dungeon ?? {}),
-    ownedShopItemIds: Array.isArray(profile.dungeon?.ownedShopItemIds)
-      ? [...profile.dungeon.ownedShopItemIds]
-      : [],
+    ...(raw ?? {}),
+    ownedShopItemIds: Array.isArray(raw?.ownedShopItemIds) ? [...raw.ownedShopItemIds] : [],
+    equippedExplorationAbilityIds:
+      exploration.length === 4 ? exploration : [...DEFAULT_EQUIPPED_EXPLORATION_IDS],
+    equippedCombatAbilityIds: combat.length === 4 ? combat : [...DEFAULT_EQUIPPED_COMBAT_IDS],
   };
 }
 
 /**
- * Computes the hunter's live combat stats strictly from their exercise level,
- * core stats, unlocked/equipped Exercise-Quest gear, and equipped Store basic gear.
+ * Equips an unlocked Exploration or Combat ability into its matching stat slot (STR/AGI/VIT/END),
+ * enforcing exactly 4 Exploration + 4 Combat = 8 abilities equipped at once.
+ */
+export function equipDungeonAbility(
+  current: DungeonProgress,
+  level: number,
+  abilityId: string
+): { next: DungeonProgress; message: string } | { error: string } {
+  const ability = ABILITY_BY_ID[abilityId];
+  if (!ability) return { error: 'Unknown ability.' };
+  if (level < ability.unlockLevel) {
+    return { error: `Reach Level ${ability.unlockLevel} through workouts to unlock ${ability.name}.` };
+  }
+
+  const statOrder: AbilityStat[] = ['str', 'agi', 'vit', 'end'];
+  const slotIdx = statOrder.indexOf(ability.stat);
+  if (slotIdx === -1) return { error: 'Invalid ability slot.' };
+
+  if (ability.category === 'exploration') {
+    const resolved = resolveEquippedAbilities(
+      level,
+      'exploration',
+      current.equippedExplorationAbilityIds
+    ).map((a) => a.id);
+    resolved[slotIdx] = ability.id;
+    return {
+      next: {
+        ...current,
+        equippedExplorationAbilityIds: resolved,
+      },
+      message: `Equipped ${ability.name} (${ability.stat.toUpperCase()} Exploration).`,
+    };
+  }
+
+  const resolved = resolveEquippedAbilities(
+    level,
+    'combat',
+    current.equippedCombatAbilityIds
+  ).map((a) => a.id);
+  resolved[slotIdx] = ability.id;
+  return {
+    next: {
+      ...current,
+      equippedCombatAbilityIds: resolved,
+    },
+    message: `Equipped ${ability.name} (${ability.stat.toUpperCase()} Combat).`,
+  };
+}
+
+/**
+ * Computes the hunter's live in-game stats directly from their exercise-leveled STR/AGI/VIT/END,
+ * plus stat & combat bonuses from unlocked/equipped Exercise-Quest gear and Gold Store gear.
  */
 export function computePlayerCombatStats(profile: HunterProfile): PlayerCombatStats {
   const dungeon = getNormalizedDungeonProgress(profile);
@@ -145,7 +375,7 @@ export function computePlayerCombatStats(profile: HunterProfile): PlayerCombatSt
       ? SHOP_ITEM_BY_ID[dungeon.equippedAccessoryId]
       : undefined;
 
-  // Compare equipped quest weapon vs equipped store weapon: exercise-unlocked quest weapons scale much higher
+  // Compare equipped quest weapon vs equipped store weapon
   const questWepAtk = questWeapon?.combatBonus?.attack ?? 2;
   const shopWepAtk = shopWeapon?.effect?.attack ?? 0;
   const useShopWeapon = Boolean(shopWeapon && shopWepAtk > questWepAtk);
@@ -157,6 +387,38 @@ export function computePlayerCombatStats(profile: HunterProfile): PlayerCombatSt
   const useShopArmor = Boolean(
     shopArmor && shopArmDef * 4 + shopArmHp > questArmDef * 4 + questArmHp
   );
+
+  // Sum gear stat bonuses directly into effective STR/AGI/VIT/END
+  const baseStats: HunterStats = {
+    str: profile.stats.str,
+    agi: profile.stats.agi,
+    vit: profile.stats.vit,
+    end: profile.stats.end,
+  };
+  const gearStatBonuses: HunterStats = { str: 0, agi: 0, vit: 0, end: 0 };
+
+  if (useShopWeapon) {
+    addStats(gearStatBonuses, shopWeapon?.statBonus);
+  } else {
+    addStats(gearStatBonuses, questWeapon?.statBonus);
+  }
+
+  if (useShopArmor) {
+    addStats(gearStatBonuses, shopArmor?.statBonus);
+  } else {
+    addStats(gearStatBonuses, questArmor?.statBonus);
+  }
+
+  addStats(gearStatBonuses, questCloak?.statBonus);
+  addStats(gearStatBonuses, questTitle?.statBonus);
+  addStats(gearStatBonuses, shopAccessory?.statBonus);
+
+  const effectiveStats: HunterStats = {
+    str: baseStats.str + gearStatBonuses.str,
+    agi: baseStats.agi + gearStatBonuses.agi,
+    vit: baseStats.vit + gearStatBonuses.vit,
+    end: baseStats.end + gearStatBonuses.end,
+  };
 
   const activeWeaponAttack = useShopWeapon ? shopWepAtk : questWepAtk;
   const activeWeaponDef = useShopWeapon ? 0 : (questWeapon?.combatBonus?.defense ?? 0);
@@ -181,18 +443,18 @@ export function computePlayerCombatStats(profile: HunterProfile): PlayerCombatSt
   const accStamina = shopAccessory?.effect?.maxStamina ?? 0;
 
   const maxHp =
-    60 +
+    62 +
     profile.level * 14 +
-    profile.stats.vit * 4 +
+    effectiveStats.vit * 4 +
     activeArmorHp +
     activeWeaponHp +
     titleHp +
     accHp;
 
   const maxStamina =
-    40 +
+    42 +
     profile.level * 4 +
-    profile.stats.end * 3 +
+    effectiveStats.end * 3 +
     activeArmorStamina +
     cloakStamina +
     titleStamina +
@@ -201,7 +463,7 @@ export function computePlayerCombatStats(profile: HunterProfile): PlayerCombatSt
   const attack =
     8 +
     profile.level * 3 +
-    Math.floor(profile.stats.str * 1.1) +
+    Math.floor(effectiveStats.str * 1.15) +
     activeWeaponAttack +
     activeArmorAtk +
     accAtk;
@@ -209,19 +471,22 @@ export function computePlayerCombatStats(profile: HunterProfile): PlayerCombatSt
   const defense =
     2 +
     Math.floor(profile.level * 1.4) +
-    Math.floor(profile.stats.vit * 0.45) +
+    Math.floor(effectiveStats.vit * 0.5) +
     activeArmorDef +
     activeWeaponDef +
     cloakDef +
     accDef;
 
   const critChance = Math.min(
-    0.48,
-    0.06 + profile.stats.agi * 0.005 + activeWeaponCrit + cloakCrit
+    0.52,
+    0.06 + effectiveStats.agi * 0.006 + activeWeaponCrit + cloakCrit
   );
-  const dodgeChance = Math.min(0.28, 0.02 + profile.stats.agi * 0.0035);
+  const dodgeChance = Math.min(0.32, 0.02 + effectiveStats.agi * 0.0045);
 
   return {
+    baseStats,
+    gearStatBonuses,
+    effectiveStats,
     maxHp,
     maxStamina,
     attack,
@@ -241,102 +506,162 @@ export function computePlayerCombatStats(profile: HunterProfile): PlayerCombatSt
   };
 }
 
-function randInt(min: number, max: number, rng: () => number): number {
-  return Math.floor(rng() * (max - min + 1)) + min;
-}
+function buildExplorationChallenge(
+  id: string,
+  depth: number,
+  depthScale: number,
+  rng: () => number,
+  preferredStat?: AbilityStat,
+  treasureBoost = 1
+): TileChallenge {
+  const pool = preferredStat
+    ? EXPLORATION_CHALLENGE_TEMPLATES.filter((t) => t.stat === preferredStat)
+    : EXPLORATION_CHALLENGE_TEMPLATES;
+  const tpl = pickRandom(pool, rng);
 
-interface RoomRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  cx: number;
-  cy: number;
-}
-
-function carveCorridor(tiles: TileKind[][], x1: number, y1: number, x2: number, y2: number, rng: () => number) {
-  let cx = x1;
-  let cy = y1;
-  const horizontalFirst = rng() < 0.5;
-
-  if (horizontalFirst) {
-    while (cx !== x2) {
-      tiles[cy][cx] = 'floor';
-      cx += cx < x2 ? 1 : -1;
-    }
-    while (cy !== y2) {
-      tiles[cy][cx] = 'floor';
-      cy += cy < y2 ? 1 : -1;
-    }
-  } else {
-    while (cy !== y2) {
-      tiles[cy][cx] = 'floor';
-      cy += cy < y2 ? 1 : -1;
-    }
-    while (cx !== x2) {
-      tiles[cy][cx] = 'floor';
-      cx += cx < x2 ? 1 : -1;
-    }
-  }
-  tiles[y2][x2] = 'floor';
-}
-
-function computeDistanceMap(tiles: TileKind[][], start: GridPoint): Map<string, number> {
-  const dist = new Map<string, number>();
-  const queue: GridPoint[] = [start];
-  dist.set(`${start.x},${start.y}`, 0);
-
-  const dirs = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ];
-
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    const curDist = dist.get(`${cur.x},${cur.y}`)!;
-    for (const [dx, dy] of dirs) {
-      const nx = cur.x + dx;
-      const ny = cur.y + dy;
-      if (nx < 0 || ny < 0 || nx >= DUNGEON_WIDTH || ny >= DUNGEON_HEIGHT) continue;
-      if (tiles[ny][nx] === 'wall') continue;
-      const key = `${nx},${ny}`;
-      if (!dist.has(key)) {
-        dist.set(key, curDist + 1);
-        queue.push({ x: nx, y: ny });
-      }
-    }
-  }
-  return dist;
-}
-
-export function updateVisibility(
-  tiles: TileKind[][],
-  prevVis: VisibilityState[][],
-  playerPos: GridPoint,
-  radius = 3
-): VisibilityState[][] {
-  const next: VisibilityState[][] = prevVis.map((row) =>
-    row.map((cell) => (cell === 'visible' ? 'explored' : cell))
+  // Depth 1 rating ~10.5 (very achievable for Lv.1 with ~10-12 effective stats),
+  // scaling sharply by depthScale so deeper Gates demand exercise stat growth + higher-tier abilities.
+  const difficultyRating = Math.round(10.5 * depthScale * (0.92 + rng() * 0.18) * 10) / 10;
+  const hazardDamage = Math.max(6, Math.round(10 * depthScale * (0.9 + rng() * 0.25)));
+  const goldReward = Math.round(
+    (14 + depth * 9) * tpl.goldMul * treasureBoost * (0.9 + rng() * 0.25)
   );
 
-  for (let y = 0; y < tiles.length; y++) {
-    for (let x = 0; x < tiles[0].length; x++) {
-      const dx = x - playerPos.x;
-      const dy = y - playerPos.y;
-      if (dx * dx + dy * dy <= radius * radius + 1) {
-        next[y][x] = 'visible';
-      }
+  return {
+    id,
+    type: 'exploration',
+    title: tpl.title,
+    description: tpl.description,
+    focusStat: tpl.stat,
+    difficultyRating,
+    hazardDamage,
+    goldReward,
+    cleared: false,
+  };
+}
+
+function buildCombatChallenge(
+  id: string,
+  depth: number,
+  depthScale: number,
+  isBoss: boolean,
+  rng: () => number
+): TileChallenge {
+  const theme = getGateThemeForDepth(depth) ?? GATE_THEMES[0];
+  const statsPool: AbilityStat[] = ['str', 'agi', 'vit', 'end'];
+
+  if (isBoss) {
+    const bossHp = Math.round(40 * depthScale * theme.boss.hpMul);
+    const bossAtk = Math.round(13 * depthScale * theme.boss.atkMul);
+    const bossDef = Math.round(3.3 * depthScale * theme.boss.defMul);
+    const bossGold = Math.round(theme.boss.goldBase * (1 + (depth - 1) * 0.24));
+    const recStat = pickRandom(statsPool, rng);
+
+    const monster: DungeonMonster = {
+      id: `boss_${depth}`,
+      name: theme.boss.name,
+      glyph: theme.boss.glyph,
+      isBoss: true,
+      hp: bossHp,
+      maxHp: bossHp,
+      attack: bossAtk,
+      defense: bossDef,
+      goldDrop: bossGold,
+      turnCounter: 0,
+      charging: false,
+      recommendedStat: recStat,
+    };
+
+    return {
+      id,
+      type: 'combat',
+      title: `Gate Boss: ${monster.name}`,
+      description: `Defeat the Gate Sovereign in turn-based combat to conquer Gate ${depth}.`,
+      focusStat: recStat,
+      difficultyRating: Math.round(16 * depthScale),
+      hazardDamage: bossAtk,
+      goldReward: bossGold,
+      cleared: false,
+      monster,
+    };
+  }
+
+  const tpl = pickRandom(theme.enemies, rng);
+  const mHp = Math.round(34 * depthScale * tpl.hpMul);
+  const mAtk = Math.round(12.5 * depthScale * tpl.atkMul);
+  const mDef = Math.round(3.1 * depthScale * tpl.defMul);
+  const mGold = Math.round(tpl.goldBase * (1 + (depth - 1) * 0.2));
+  const recStat = pickRandom(statsPool, rng);
+
+  const monster: DungeonMonster = {
+    id: `mob_${id}`,
+    name: tpl.name,
+    glyph: tpl.glyph,
+    isBoss: false,
+    hp: mHp,
+    maxHp: mHp,
+    attack: mAtk,
+    defense: mDef,
+    goldDrop: mGold,
+    turnCounter: 0,
+    charging: false,
+    recommendedStat: recStat,
+  };
+
+  return {
+    id,
+    type: 'combat',
+    title: `Ambush: ${monster.name}`,
+    description: `Engage ${monster.name} in turn-based combat to claim ${mGold} Gold.`,
+    focusStat: recStat,
+    difficultyRating: Math.round(12 * depthScale),
+    hazardDamage: mAtk,
+    goldReward: mGold,
+    cleared: false,
+    monster,
+  };
+}
+
+function getAdjacentCoords(x: number, y: number, gridSize: number): GridPoint[] {
+  const dirs = [
+    [0, -1],
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+  ];
+  const res: GridPoint[] = [];
+  for (const [dx, dy] of dirs) {
+    const nx = x + dx;
+    const ny = y + dy;
+    if (nx >= 0 && ny >= 0 && nx < gridSize && ny < gridSize) {
+      res.push({ x: nx, y: ny });
+    }
+  }
+  return res;
+}
+
+function revealNeighbors(
+  grid: Array<Array<DungeonTileNode | null>>,
+  pos: GridPoint
+): Array<Array<DungeonTileNode | null>> {
+  const next = grid.map((row) => row.map((cell) => (cell ? { ...cell } : null)));
+  const current = next[pos.y]?.[pos.x];
+  if (current) {
+    current.visited = true;
+    current.revealed = true;
+  }
+  for (const nb of getAdjacentCoords(pos.x, pos.y, next.length)) {
+    const tile = next[nb.y]?.[nb.x];
+    if (tile) {
+      tile.revealed = true;
     }
   }
   return next;
 }
 
 /**
- * Generates a fresh randomly-carved roguelike Gate dungeon for the given depth.
- * Difficulty scales exponentially with depth so deeper Gates naturally require
- * real-world exercise levels & quest gear to conquer.
+ * Generates a procedural connected 5x5 tile-based Gate dungeon where every tile contains
+ * 1 to 4 stat-focused exploration and/or enemy combat challenges.
  */
 export function generateDungeonRun(
   profile: HunterProfile,
@@ -348,206 +673,207 @@ export function generateDungeonRun(
   const dungeonProg = getNormalizedDungeonProgress(profile);
   const stats = computePlayerCombatStats(profile);
 
-  const tiles: TileKind[][] = Array.from({ length: DUNGEON_HEIGHT }, () =>
-    Array.from({ length: DUNGEON_WIDTH }, () => 'wall')
+  const equippedExplorationAbilities = resolveEquippedAbilities(
+    profile.level,
+    'exploration',
+    dungeonProg.equippedExplorationAbilityIds
+  );
+  const equippedCombatAbilities = resolveEquippedAbilities(
+    profile.level,
+    'combat',
+    dungeonProg.equippedCombatAbilityIds
   );
 
-  // Carve 5 randomized rooms across the grid
-  const rooms: RoomRect[] = [];
-  for (let attempt = 0; attempt < 36 && rooms.length < 5; attempt++) {
-    const w = randInt(2, 4, rng);
-    const h = randInt(2, 3, rng);
-    const x = randInt(1, DUNGEON_WIDTH - w - 1, rng);
-    const y = randInt(1, DUNGEON_HEIGHT - h - 1, rng);
+  // Carve 8..12 connected tile coordinates on a 5x5 grid starting from center (2,2)
+  const startPos: GridPoint = { x: 2, y: 2 };
+  const targetTileCount = Math.min(12, 8 + Math.floor((safeDepth - 1) / 3));
+  const activeCoords = new Set<string>([`${startPos.x},${startPos.y}`]);
+  const coordsList: GridPoint[] = [startPos];
 
-    const overlaps = rooms.some(
-      (r) => x <= r.x + r.w && x + w >= r.x && y <= r.y + r.h && y + h >= r.y
+  let safety = 0;
+  while (coordsList.length < targetTileCount && safety < 200) {
+    safety += 1;
+    const base = pickRandom(coordsList, rng);
+    const neighbors = getAdjacentCoords(base.x, base.y, DUNGEON_GRID_SIZE).filter(
+      (n) => !activeCoords.has(`${n.x},${n.y}`)
     );
-    if (overlaps && rooms.length > 0) continue;
+    if (neighbors.length === 0) continue;
+    const chosen = pickRandom(neighbors, rng);
+    activeCoords.add(`${chosen.x},${chosen.y}`);
+    coordsList.push(chosen);
+  }
 
-    for (let ry = y; ry < y + h; ry++) {
-      for (let rx = x; rx < x + w; rx++) {
-        tiles[ry][rx] = 'floor';
-      }
+  // BFS distances from Entrance to locate the farthest tile as Boss Sanctum
+  const distMap = new Map<string, number>();
+  const queue: GridPoint[] = [startPos];
+  distMap.set(`${startPos.x},${startPos.y}`, 0);
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const curDist = distMap.get(`${cur.x},${cur.y}`)!;
+    for (const nb of getAdjacentCoords(cur.x, cur.y, DUNGEON_GRID_SIZE)) {
+      const key = `${nb.x},${nb.y}`;
+      if (!activeCoords.has(key) || distMap.has(key)) continue;
+      distMap.set(key, curDist + 1);
+      queue.push(nb);
     }
-    rooms.push({
-      x,
-      y,
-      w,
-      h,
-      cx: Math.floor(x + w / 2),
-      cy: Math.floor(y + h / 2),
-    });
   }
 
-  // Fallback guaranteed rooms if random attempts were sparse
-  if (rooms.length < 2) {
-    const r1: RoomRect = { x: 1, y: 1, w: 3, h: 3, cx: 2, cy: 2 };
-    const r2: RoomRect = { x: 8, y: 6, w: 3, h: 3, cx: 9, cy: 7 };
-    for (const r of [r1, r2]) {
-      for (let ry = r.y; ry < r.y + r.h; ry++) {
-        for (let rx = r.x; rx < r.x + r.w; rx++) {
-          tiles[ry][rx] = 'floor';
-        }
-      }
-    }
-    rooms.push(r1, r2);
-  }
-
-  // Connect every room in sequence + one extra loop corridor for roguelike exploration
-  for (let i = 1; i < rooms.length; i++) {
-    carveCorridor(tiles, rooms[i - 1].cx, rooms[i - 1].cy, rooms[i].cx, rooms[i].cy, rng);
-  }
-  if (rooms.length >= 3) {
-    carveCorridor(
-      tiles,
-      rooms[0].cx,
-      rooms[0].cy,
-      rooms[rooms.length - 1].cx,
-      rooms[rooms.length - 1].cy,
-      rng
-    );
-  }
-
-  const playerPos: GridPoint = { x: rooms[0].cx, y: rooms[0].cy };
-  const distMap = computeDistanceMap(tiles, playerPos);
-
-  // Choose farthest reachable floor tile for Exit Gate Portal & Boss
-  let portalPos: GridPoint = { x: rooms[rooms.length - 1].cx, y: rooms[rooms.length - 1].cy };
+  let bossPos: GridPoint = coordsList[coordsList.length - 1];
   let maxDist = -1;
-  for (const [key, d] of distMap.entries()) {
+  for (const pt of coordsList) {
+    const d = distMap.get(`${pt.x},${pt.y}`) ?? 0;
     if (d > maxDist) {
       maxDist = d;
-      const [px, py] = key.split(',').map(Number);
-      portalPos = { x: px, y: py };
-    }
-  }
-  tiles[portalPos.y][portalPos.x] = 'portal';
-
-  // Collect candidate reachable floor tiles away from player spawn
-  const occupied = new Set<string>([`${playerPos.x},${playerPos.y}`, `${portalPos.x},${portalPos.y}`]);
-  const reachableTiles: GridPoint[] = [];
-  for (const [key, d] of distMap.entries()) {
-    if (d >= 2 && !occupied.has(key)) {
-      const [fx, fy] = key.split(',').map(Number);
-      reachableTiles.push({ x: fx, y: fy });
+      bossPos = pt;
     }
   }
 
-  // Shuffle reachable tiles
-  for (let i = reachableTiles.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [reachableTiles[i], reachableTiles[j]] = [reachableTiles[j], reachableTiles[i]];
-  }
+  // Pick 1 non-start, non-boss tile as a Treasure Vault
+  const nonSpecial = coordsList.filter(
+    (pt) =>
+      !(pt.x === startPos.x && pt.y === startPos.y) &&
+      !(pt.x === bossPos.x && pt.y === bossPos.y)
+  );
+  const treasurePos = nonSpecial.length > 0 ? pickRandom(nonSpecial, rng) : null;
 
-  // Exponential progressive scaling (quietly creates an unbeatable wall if the player doesn't level up via workouts)
+  // Exponential progressive scaling (quietly becomes insurmountable without exercise leveling)
   const depthScale = Math.pow(1.31, safeDepth - 1);
 
-  // Place Boss on tile closest to the exit portal (or on portal tile if isolated)
-  const bossCandidates = [...reachableTiles].sort(
-    (a, b) =>
-      Math.abs(a.x - portalPos.x) +
-      Math.abs(a.y - portalPos.y) -
-      (Math.abs(b.x - portalPos.x) + Math.abs(b.y - portalPos.y))
+  const grid: Array<Array<DungeonTileNode | null>> = Array.from({ length: DUNGEON_GRID_SIZE }, () =>
+    Array.from({ length: DUNGEON_GRID_SIZE }, () => null)
   );
-  const bossTile = bossCandidates[0] ?? portalPos;
-  occupied.add(`${bossTile.x},${bossTile.y}`);
 
-  const bossHp = Math.round(36 * depthScale * theme.boss.hpMul);
-  const bossAtk = Math.round(13 * depthScale * theme.boss.atkMul);
-  const bossDef = Math.round(3.2 * depthScale * theme.boss.defMul);
-  const bossGold = Math.round(theme.boss.goldBase * (1 + (safeDepth - 1) * 0.22));
+  const usedNames = new Set<string>();
+  let challengeSeq = 1;
 
-  const monsters: DungeonMonster[] = [
-    {
-      id: `boss_${safeDepth}`,
-      name: theme.boss.name,
-      glyph: theme.boss.glyph,
-      isBoss: true,
-      x: bossTile.x,
-      y: bossTile.y,
-      hp: bossHp,
-      maxHp: bossHp,
-      attack: bossAtk,
-      defense: bossDef,
-      goldDrop: bossGold,
-      turnCounter: 0,
-      charging: false,
-    },
-  ];
+  for (const pt of coordsList) {
+    const isEntrance = pt.x === startPos.x && pt.y === startPos.y;
+    const isBoss = pt.x === bossPos.x && pt.y === bossPos.y;
+    const isTreasure = Boolean(treasurePos && pt.x === treasurePos.x && pt.y === treasurePos.y);
 
-  // Place 4..6 regular monsters
-  const regularCount = Math.min(6, 4 + Math.floor(safeDepth / 3));
-  let placed = 0;
-  for (const tile of reachableTiles) {
-    if (placed >= regularCount) break;
-    const key = `${tile.x},${tile.y}`;
-    if (occupied.has(key)) continue;
-    occupied.add(key);
+    const kind: DungeonTileKind = isEntrance
+      ? 'entrance'
+      : isBoss
+        ? 'boss'
+        : isTreasure
+          ? 'treasure'
+          : 'chamber';
 
-    const template = theme.enemies[Math.floor(rng() * theme.enemies.length)];
-    const mHp = Math.round(36 * depthScale * template.hpMul);
-    const mAtk = Math.round(13 * depthScale * template.atkMul);
-    const mDef = Math.round(3.2 * depthScale * template.defMul);
-    const mGold = Math.round(template.goldBase * (1 + (safeDepth - 1) * 0.18));
-
-    monsters.push({
-      id: `mob_${safeDepth}_${placed}`,
-      name: template.name,
-      glyph: template.glyph,
-      isBoss: false,
-      x: tile.x,
-      y: tile.y,
-      hp: mHp,
-      maxHp: mHp,
-      attack: mAtk,
-      defense: mDef,
-      goldDrop: mGold,
-      turnCounter: 0,
-      charging: false,
-    });
-    placed += 1;
-  }
-
-  // Place 2..3 Gold Chests + 1 Mana Fountain shrine
-  const pickups: DungeonPickup[] = [];
-  const chestTarget = 2 + (safeDepth % 2);
-  let chestsPlaced = 0;
-  let shrinePlaced = false;
-
-  for (const tile of reachableTiles) {
-    const key = `${tile.x},${tile.y}`;
-    if (occupied.has(key)) continue;
-    if (chestsPlaced < chestTarget) {
-      occupied.add(key);
-      pickups.push({
-        id: `chest_${safeDepth}_${chestsPlaced}`,
-        kind: 'chest',
-        x: tile.x,
-        y: tile.y,
-        goldAmount: Math.round((22 + safeDepth * 14) * (0.85 + rng() * 0.35)),
-        opened: false,
-      });
-      chestsPlaced += 1;
-    } else if (!shrinePlaced) {
-      occupied.add(key);
-      pickups.push({
-        id: `shrine_${safeDepth}`,
-        kind: 'shrine',
-        x: tile.x,
-        y: tile.y,
-        goldAmount: 0,
-        opened: false,
-      });
-      shrinePlaced = true;
-      break;
+    let name = 'Gate Entry Threshold';
+    if (kind === 'boss') {
+      name = 'Boss Sanctum';
+    } else if (kind === 'treasure') {
+      name = pickRandom(TREASURE_CHAMBER_NAMES, rng);
+    } else if (kind === 'chamber') {
+      const available = CHAMBER_NAMES.filter((n) => !usedNames.has(n));
+      name = available.length > 0 ? pickRandom(available, rng) : pickRandom(CHAMBER_NAMES, rng);
+      usedNames.add(name);
     }
+
+    const challenges: TileChallenge[] = [];
+    const statOrder: AbilityStat[] = ['str', 'agi', 'vit', 'end'];
+    // Shuffle stat order per tile so challenges inside a tile focus on varied stats
+    for (let i = statOrder.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [statOrder[i], statOrder[j]] = [statOrder[j], statOrder[i]];
+    }
+
+    if (kind === 'entrance') {
+      // 1-2 approachable opening challenges on Entrance tile
+      const count = randInt(1, 2, rng);
+      for (let i = 0; i < count; i++) {
+        challenges.push(
+          buildExplorationChallenge(
+            `ch_${safeDepth}_${challengeSeq++}`,
+            safeDepth,
+            depthScale * 0.9,
+            rng,
+            statOrder[i % 4]
+          )
+        );
+      }
+    } else if (kind === 'boss') {
+      // Boss Sanctum: 1-2 optional stat trials + the mandatory Gate Boss fight (2-3 total)
+      const prepCount = randInt(1, 2, rng);
+      for (let i = 0; i < prepCount; i++) {
+        challenges.push(
+          buildExplorationChallenge(
+            `ch_${safeDepth}_${challengeSeq++}`,
+            safeDepth,
+            depthScale,
+            rng,
+            statOrder[i % 4],
+            1.15
+          )
+        );
+      }
+      challenges.push(
+        buildCombatChallenge(`ch_${safeDepth}_${challengeSeq++}`, safeDepth, depthScale, true, rng)
+      );
+    } else if (kind === 'treasure') {
+      // Treasure Vault: 2-4 high-gold exploration challenges + 1 guardian ambush
+      const total = randInt(2, 4, rng);
+      const combatCount = 1;
+      const expCount = total - combatCount;
+      for (let i = 0; i < expCount; i++) {
+        challenges.push(
+          buildExplorationChallenge(
+            `ch_${safeDepth}_${challengeSeq++}`,
+            safeDepth,
+            depthScale,
+            rng,
+            statOrder[i % 4],
+            1.45
+          )
+        );
+      }
+      challenges.push(
+        buildCombatChallenge(`ch_${safeDepth}_${challengeSeq++}`, safeDepth, depthScale, false, rng)
+      );
+    } else {
+      // Standard Chamber: 1-4 varied challenges (mix of stat exploration + 1-2 enemy encounters)
+      const total = randInt(1, 4, rng);
+      const combatCount = total === 1 ? (rng() < 0.55 ? 1 : 0) : total >= 3 ? randInt(1, 2, rng) : 1;
+      const expCount = total - combatCount;
+
+      for (let i = 0; i < expCount; i++) {
+        challenges.push(
+          buildExplorationChallenge(
+            `ch_${safeDepth}_${challengeSeq++}`,
+            safeDepth,
+            depthScale,
+            rng,
+            statOrder[i % 4]
+          )
+        );
+      }
+      for (let i = 0; i < combatCount; i++) {
+        challenges.push(
+          buildCombatChallenge(
+            `ch_${safeDepth}_${challengeSeq++}`,
+            safeDepth,
+            depthScale,
+            false,
+            rng
+          )
+        );
+      }
+    }
+
+    grid[pt.y][pt.x] = {
+      id: `tile_${pt.x}_${pt.y}`,
+      x: pt.x,
+      y: pt.y,
+      name,
+      kind,
+      visited: isEntrance,
+      revealed: isEntrance,
+      challenges,
+    };
   }
 
-  const emptyVis: VisibilityState[][] = Array.from({ length: DUNGEON_HEIGHT }, () =>
-    Array.from({ length: DUNGEON_WIDTH }, () => 'unexplored')
-  );
-  const visibility = updateVisibility(tiles, emptyVis, playerPos, 3);
+  const revealedGrid = revealNeighbors(grid, startPos);
 
   return {
     depth: safeDepth,
@@ -556,23 +882,23 @@ export function generateDungeonRun(
     accentHex: theme.accentHex,
     floorHex: theme.floorHex,
     wallHex: theme.wallHex,
-    width: DUNGEON_WIDTH,
-    height: DUNGEON_HEIGHT,
-    tiles,
-    visibility,
-    playerPos,
-    portalPos,
-    portalUnlocked: false,
+    gridSize: DUNGEON_GRID_SIZE,
+    grid: revealedGrid,
+    playerPos: startPos,
+    bossPos,
+    playerLevel: profile.level,
     playerHp: stats.maxHp,
     playerMaxHp: stats.maxHp,
     playerStamina: stats.maxStamina,
     playerMaxStamina: stats.maxStamina,
-    guarding: false,
     stats,
-    monsters,
-    pickups,
+    equippedExplorationAbilities,
+    equippedCombatAbilities,
+    activeCombatChallengeId: null,
+    combatTurnNumber: 0,
     goldCollected: 0,
     monstersSlain: 0,
+    challengesCleared: 0,
     turnsElapsed: 0,
     healthPotions: dungeonProg.healthPotions,
     greaterHealthPotions: dungeonProg.greaterHealthPotions,
@@ -582,7 +908,7 @@ export function generateDungeonRun(
       {
         id: 1,
         tone: 'system',
-        text: `Entered Gate ${safeDepth} (${theme.rank}-Rank · ${theme.realmName}). Defeat ${theme.boss.name} to open the exit portal.`,
+        text: `Entered Gate ${safeDepth} (${theme.rank}-Rank · ${theme.realmName}). Clear at least 1 challenge in a tile to unlock adjacent paths and reach ${theme.boss.name}.`,
       },
     ],
     nextLogId: 2,
@@ -595,447 +921,550 @@ function appendLog(
   tone: DungeonLogEntry['tone'],
   text: string
 ): { log: DungeonLogEntry[]; nextLogId: number } {
-  const updated = [{ id: nextId, tone, text }, ...log].slice(0, 18);
+  const updated = [{ id: nextId, tone, text }, ...log].slice(0, 22);
   return { log: updated, nextLogId: nextId + 1 };
 }
 
-export interface DungeonStepResult {
-  state: DungeonRunState;
-  events: Array<'step' | 'hit' | 'crit' | 'hurt' | 'gold' | 'potion' | 'guard' | 'victory' | 'defeat'>;
+export function getCurrentTile(state: DungeonRunState): DungeonTileNode | null {
+  return state.grid[state.playerPos.y]?.[state.playerPos.x] ?? null;
 }
 
-function runEnemyTurns(
-  state: DungeonRunState,
-  rng: () => number,
-  events: DungeonStepResult['events']
-): DungeonRunState {
-  if (state.status !== 'exploring') return state;
+export function getActiveCombatChallenge(state: DungeonRunState): TileChallenge | null {
+  if (!state.activeCombatChallengeId) return null;
+  const tile = getCurrentTile(state);
+  if (!tile) return null;
+  return tile.challenges.find((c) => c.id === state.activeCombatChallengeId) ?? null;
+}
 
-  let playerHp = state.playerHp;
-  let log = state.log;
-  let nextLogId = state.nextLogId;
-  const occupied = new Set<string>(
-    state.monsters.map((m) => `${m.x},${m.y}`)
+/**
+ * Tile Exit Rule: Before leaving a tile, the player must clear at least 1 challenge
+ * on the current tile and must not be engaged in active turn-based combat.
+ */
+export function canLeaveCurrentTile(state: DungeonRunState): boolean {
+  if (state.status !== 'exploring') return false;
+  if (state.activeCombatChallengeId !== null) return false;
+  const tile = getCurrentTile(state);
+  if (!tile) return false;
+  return tile.challenges.some((c) => c.cleared);
+}
+
+/**
+ * Estimates the player's success probability (0.08 .. 0.96) for an Exploration challenge
+ * using a given Exploration ability, directly scaling off effective STR/AGI/VIT/END + gear.
+ */
+export function estimateExplorationChance(
+  state: DungeonRunState,
+  challenge: TileChallenge,
+  ability: DungeonAbility
+): number {
+  const statVal = state.stats.effectiveStats[ability.stat];
+  const mult = ability.checkPowerMultiplier ?? 1;
+  const matchMul = ability.stat === challenge.focusStat ? 1.0 : 0.62;
+  const effectivePower = (statVal + state.playerLevel * 0.45) * mult * matchMul;
+  const ratio = effectivePower / Math.max(1, challenge.difficultyRating);
+
+  const rawChance = 0.56 + (ratio - 1) * 0.68;
+  return Math.max(0.08, Math.min(0.96, rawChance));
+}
+
+/**
+ * Moves the player to an adjacent connected tile once at least 1 challenge on the current tile is cleared.
+ */
+export function moveToAdjacentTile(
+  prevState: DungeonRunState,
+  targetX: number,
+  targetY: number
+): DungeonStepResult {
+  if (prevState.status !== 'exploring') {
+    return { state: prevState, events: [] };
+  }
+  if (prevState.activeCombatChallengeId !== null) {
+    const entry = appendLog(
+      prevState.log,
+      prevState.nextLogId,
+      'system',
+      'Finish your current battle before leaving this tile.'
+    );
+    return {
+      state: { ...prevState, log: entry.log, nextLogId: entry.nextLogId },
+      events: [],
+    };
+  }
+
+  const dist = Math.abs(targetX - prevState.playerPos.x) + Math.abs(targetY - prevState.playerPos.y);
+  if (dist !== 1) {
+    return { state: prevState, events: [] };
+  }
+
+  const dest = prevState.grid[targetY]?.[targetX];
+  if (!dest) {
+    return { state: prevState, events: [] };
+  }
+
+  if (!canLeaveCurrentTile(prevState)) {
+    const entry = appendLog(
+      prevState.log,
+      prevState.nextLogId,
+      'system',
+      'Clear at least 1 challenge in this tile before moving to an adjacent tile.'
+    );
+    return {
+      state: { ...prevState, log: entry.log, nextLogId: entry.nextLogId },
+      events: [],
+    };
+  }
+
+  const nextPos: GridPoint = { x: targetX, y: targetY };
+  const nextGrid = revealNeighbors(prevState.grid, nextPos);
+  const nextStamina = Math.min(prevState.playerMaxStamina, prevState.playerStamina + 6);
+  const entry = appendLog(
+    prevState.log,
+    prevState.nextLogId,
+    'system',
+    `Entered ${dest.name} (${dest.challenges.length} challenge${dest.challenges.length === 1 ? '' : 's'} detected).`
   );
 
-  const nextMonsters = state.monsters.map((monster) => {
-    if (playerHp <= 0) return monster;
-    const m = { ...monster, turnCounter: monster.turnCounter + 1 };
-    const dist = Math.abs(m.x - state.playerPos.x) + Math.abs(m.y - state.playerPos.y);
+  return {
+    state: {
+      ...prevState,
+      grid: nextGrid,
+      playerPos: nextPos,
+      playerStamina: nextStamina,
+      turnsElapsed: prevState.turnsElapsed + 1,
+      log: entry.log,
+      nextLogId: entry.nextLogId,
+    },
+    events: ['step'],
+  };
+}
 
-    // Adjacent -> attack player (or boss telegraph every 3rd turn)
-    if (dist === 1) {
-      if (m.isBoss && !m.charging && m.turnCounter % 3 === 0) {
-        m.charging = true;
-        const entry = appendLog(
-          log,
-          nextLogId,
-          'enemy',
-          `${m.name} gathers dark mana for a crushing strike! Guard to brace.`
-        );
-        log = entry.log;
-        nextLogId = entry.nextLogId;
-        return m;
+/**
+ * Attempts an Exploration challenge in the current tile using one of the 4 equipped Exploration abilities.
+ */
+export function attemptExplorationChallenge(
+  prevState: DungeonRunState,
+  challengeId: string,
+  abilityId: string,
+  rng: () => number = Math.random
+): DungeonStepResult {
+  if (prevState.status !== 'exploring' || prevState.activeCombatChallengeId !== null) {
+    return { state: prevState, events: [] };
+  }
+
+  const currentTile = getCurrentTile(prevState);
+  if (!currentTile) return { state: prevState, events: [] };
+
+  const challenge = currentTile.challenges.find((c) => c.id === challengeId);
+  if (!challenge || challenge.type !== 'exploration' || challenge.cleared) {
+    return { state: prevState, events: [] };
+  }
+
+  const ability = prevState.equippedExplorationAbilities.find((a) => a.id === abilityId);
+  if (!ability) return { state: prevState, events: [] };
+
+  if (prevState.playerStamina < ability.staminaCost) {
+    const entry = appendLog(
+      prevState.log,
+      prevState.nextLogId,
+      'system',
+      `Need ${ability.staminaCost} Stamina for ${ability.name}. Drink a Stamina Potion or use an Endurance ability.`
+    );
+    return {
+      state: { ...prevState, log: entry.log, nextLogId: entry.nextLogId },
+      events: [],
+    };
+  }
+
+  const chance = estimateExplorationChance(prevState, challenge, ability);
+  const roll = rng();
+  const success = roll <= chance;
+  const events: DungeonEventType[] = [];
+
+  let playerHp = prevState.playerHp;
+  let playerStamina = Math.max(0, prevState.playerStamina - ability.staminaCost);
+  let goldCollected = prevState.goldCollected;
+  let challengesCleared = prevState.challengesCleared;
+  let log = prevState.log;
+  let nextLogId = prevState.nextLogId;
+  let status: DungeonRunStatus = prevState.status;
+
+  let nextGrid = prevState.grid.map((row) =>
+    row.map((cell) =>
+      cell
+        ? {
+            ...cell,
+            challenges: cell.challenges.map((c) => ({ ...c })),
+          }
+        : null
+    )
+  );
+
+  if (success) {
+    const bonusGold = ability.bonusGoldOnSuccess
+      ? Math.round(ability.bonusGoldOnSuccess * (1 + (prevState.depth - 1) * 0.14))
+      : 0;
+    const totalGold = challenge.goldReward + bonusGold;
+    goldCollected += totalGold;
+    challengesCleared += 1;
+    events.push('gold');
+
+    const tileRef = nextGrid[prevState.playerPos.y][prevState.playerPos.x]!;
+    const chRef = tileRef.challenges.find((c) => c.id === challengeId)!;
+    chRef.cleared = true;
+
+    const perks: string[] = [`+${totalGold}g`];
+    if (ability.healPercentOnSuccess) {
+      const heal = Math.max(4, Math.round(prevState.playerMaxHp * ability.healPercentOnSuccess));
+      const before = playerHp;
+      playerHp = Math.min(prevState.playerMaxHp, playerHp + heal);
+      if (playerHp > before) perks.push(`+${playerHp - before} HP`);
+    }
+    if (ability.staminaGainOnSuccess) {
+      const gain = ability.staminaGainOnSuccess;
+      playerStamina = Math.min(prevState.playerMaxStamina, playerStamina + gain);
+      perks.push(`+${gain} STA`);
+    }
+    if (ability.revealBonus) {
+      // Reveal 1 random unrevealed room tile on the dungeon map
+      const unrevealed: DungeonTileNode[] = [];
+      for (const row of nextGrid) {
+        for (const cell of row) {
+          if (cell && !cell.revealed) unrevealed.push(cell);
+        }
       }
-
-      // Dodge check
-      if (!m.charging && rng() < state.stats.dodgeChance) {
-        const entry = appendLog(log, nextLogId, 'player', `Dodged ${m.name}'s strike!`);
-        log = entry.log;
-        nextLogId = entry.nextLogId;
-        return m;
+      if (unrevealed.length > 0) {
+        const scout = pickRandom(unrevealed, rng);
+        scout.revealed = true;
+        perks.push(`Scouted ${scout.name}`);
       }
-
-      const rawAtk = m.charging ? Math.round(m.attack * 1.65) : m.attack;
-      const wasCharging = m.charging;
-      m.charging = false;
-
-      const mitigated = Math.max(1, Math.round(rawAtk - state.stats.defense * 0.72));
-      const finalDamage = state.guarding ? Math.max(1, Math.round(mitigated * 0.48)) : mitigated;
-      playerHp = Math.max(0, playerHp - finalDamage);
-      events.push('hurt');
-
-      const entry = appendLog(
-        log,
-        nextLogId,
-        'enemy',
-        `${m.name} ${wasCharging ? 'unleashes a heavy blow' : 'strikes'} for ${finalDamage} damage${state.guarding ? ' (guarded)' : ''}.`
-      );
-      log = entry.log;
-      nextLogId = entry.nextLogId;
-      return m;
     }
 
-    // Aggro chase when player is within 5 tiles
-    if (dist <= 5) {
-      m.charging = false;
-      const dx = Math.sign(state.playerPos.x - m.x);
-      const dy = Math.sign(state.playerPos.y - m.y);
-      const candidates: GridPoint[] =
-        Math.abs(state.playerPos.x - m.x) >= Math.abs(state.playerPos.y - m.y)
-          ? [
-              { x: m.x + dx, y: m.y },
-              { x: m.x, y: m.y + dy },
-            ]
-          : [
-              { x: m.x, y: m.y + dy },
-              { x: m.x + dx, y: m.y },
-            ];
+    const entry = appendLog(
+      log,
+      nextLogId,
+      'loot',
+      `${ability.name} (${ability.stat.toUpperCase()}) cleared "${challenge.title}" · ${perks.join(' · ')}.`
+    );
+    log = entry.log;
+    nextLogId = entry.nextLogId;
+  } else {
+    const vitMitigation = prevState.stats.defense * 0.45 + prevState.stats.effectiveStats.vit * 0.25;
+    const damage = Math.max(2, Math.round(challenge.hazardDamage - vitMitigation));
+    playerHp = Math.max(0, playerHp - damage);
+    events.push('hurt');
 
-      for (const c of candidates) {
-        if (c.x === m.x && c.y === m.y) continue;
-        if (c.x < 0 || c.y < 0 || c.x >= state.width || c.y >= state.height) continue;
-        if (state.tiles[c.y][c.x] === 'wall') continue;
-        if (c.x === state.playerPos.x && c.y === state.playerPos.y) continue;
-        const cKey = `${c.x},${c.y}`;
-        if (occupied.has(cKey)) continue;
-
-        occupied.delete(`${m.x},${m.y}`);
-        occupied.add(cKey);
-        m.x = c.x;
-        m.y = c.y;
-        break;
-      }
-    }
-
-    return m;
-  });
-
-  let status: DungeonRunStatus = state.status;
-  if (playerHp <= 0) {
-    status = 'defeat';
-    events.push('defeat');
     const entry = appendLog(
       log,
       nextLogId,
       'enemy',
-      `Fallen inside Gate ${state.depth}. Emergency recall recovered ${Math.floor(state.goldCollected * 0.5)} Gold.`
+      `${ability.name} fell short against "${challenge.title}" — took ${damage} hazard damage.`
     );
     log = entry.log;
     nextLogId = entry.nextLogId;
+
+    if (playerHp <= 0) {
+      status = 'defeat';
+      events.push('defeat');
+      const defeatEntry = appendLog(
+        log,
+        nextLogId,
+        'enemy',
+        `Fallen inside Gate ${prevState.depth}. Emergency recall recovered ${Math.floor(goldCollected * 0.5)} Gold.`
+      );
+      log = defeatEntry.log;
+      nextLogId = defeatEntry.nextLogId;
+    }
   }
 
   return {
-    ...state,
-    playerHp,
-    guarding: false,
-    monsters: nextMonsters,
-    status,
-    log,
-    nextLogId,
-  };
-}
-
-export function stepPlayerMoveOrAttack(
-  prevState: DungeonRunState,
-  dx: number,
-  dy: number,
-  rng: () => number = Math.random
-): DungeonStepResult {
-  if (prevState.status !== 'exploring') {
-    return { state: prevState, events: [] };
-  }
-
-  const nx = prevState.playerPos.x + dx;
-  const ny = prevState.playerPos.y + dy;
-  if (nx < 0 || ny < 0 || nx >= prevState.width || ny >= prevState.height) {
-    return { state: prevState, events: [] };
-  }
-  if (prevState.tiles[ny][nx] === 'wall') {
-    return { state: prevState, events: [] };
-  }
-
-  const events: DungeonStepResult['events'] = [];
-  let state: DungeonRunState = {
-    ...prevState,
-    guarding: false,
-    turnsElapsed: prevState.turnsElapsed + 1,
-  };
-
-  // Check for monster at target tile -> Basic Attack
-  const targetMonster = state.monsters.find((m) => m.x === nx && m.y === ny);
-  if (targetMonster) {
-    const isCrit = rng() < state.stats.critChance;
-    const rawDamage = Math.max(
-      1,
-      Math.round((state.stats.attack - targetMonster.defense * 0.65) * (isCrit ? 1.65 : 1))
-    );
-    events.push(isCrit ? 'crit' : 'hit');
-
-    const remainingHp = targetMonster.hp - rawDamage;
-    let monsters = state.monsters;
-    let goldCollected = state.goldCollected;
-    let monstersSlain = state.monstersSlain;
-    let portalUnlocked = state.portalUnlocked;
-    let log = state.log;
-    let nextLogId = state.nextLogId;
-
-    if (remainingHp <= 0) {
-      monsters = state.monsters.filter((m) => m.id !== targetMonster.id);
-      goldCollected += targetMonster.goldDrop;
-      monstersSlain += 1;
-      events.push('gold');
-      if (targetMonster.isBoss) {
-        portalUnlocked = true;
-      }
-      const entry = appendLog(
-        log,
-        nextLogId,
-        'loot',
-        `Slain ${targetMonster.name}${isCrit ? ' (CRIT!)' : ''} for ${rawDamage} dmg · +${targetMonster.goldDrop} Gold${targetMonster.isBoss ? ' · Exit Gate Unlocked!' : ''}`
-      );
-      log = entry.log;
-      nextLogId = entry.nextLogId;
-    } else {
-      monsters = state.monsters.map((m) =>
-        m.id === targetMonster.id ? { ...m, hp: remainingHp } : m
-      );
-      const entry = appendLog(
-        log,
-        nextLogId,
-        'player',
-        `Hit ${targetMonster.name}${isCrit ? ' (CRIT!)' : ''} for ${rawDamage} dmg (${remainingHp}/${targetMonster.maxHp} HP).`
-      );
-      log = entry.log;
-      nextLogId = entry.nextLogId;
-    }
-
-    state = {
-      ...state,
-      playerStamina: Math.min(state.playerMaxStamina, state.playerStamina + 4),
-      monsters,
+    state: {
+      ...prevState,
+      grid: nextGrid,
+      playerHp,
+      playerStamina,
       goldCollected,
-      monstersSlain,
-      portalUnlocked,
+      challengesCleared,
+      turnsElapsed: prevState.turnsElapsed + 1,
+      status,
       log,
       nextLogId,
-    };
-
-    state = runEnemyTurns(state, rng, events);
-    return { state, events };
-  }
-
-  // Move to open floor/portal tile
-  events.push('step');
-  const nextPos: GridPoint = { x: nx, y: ny };
-  const visibility = updateVisibility(state.tiles, state.visibility, nextPos, 3);
-  let pickups = state.pickups;
-  let goldCollected = state.goldCollected;
-  let playerHp = state.playerHp;
-  let playerStamina = Math.min(state.playerMaxStamina, state.playerStamina + 3);
-  let log = state.log;
-  let nextLogId = state.nextLogId;
-
-  const pickup = state.pickups.find((p) => !p.opened && p.x === nx && p.y === ny);
-  if (pickup) {
-    pickups = state.pickups.map((p) => (p.id === pickup.id ? { ...p, opened: true } : p));
-    if (pickup.kind === 'chest') {
-      goldCollected += pickup.goldAmount;
-      events.push('gold');
-      const entry = appendLog(
-        log,
-        nextLogId,
-        'loot',
-        `Opened treasure chest · +${pickup.goldAmount} Gold.`
-      );
-      log = entry.log;
-      nextLogId = entry.nextLogId;
-    } else {
-      const hpRestore = Math.round(state.playerMaxHp * 0.35);
-      const stamRestore = Math.round(state.playerMaxStamina * 0.45);
-      playerHp = Math.min(state.playerMaxHp, playerHp + hpRestore);
-      playerStamina = Math.min(state.playerMaxStamina, playerStamina + stamRestore);
-      events.push('potion');
-      const entry = appendLog(
-        log,
-        nextLogId,
-        'heal',
-        `Mana Fountain restored +${hpRestore} HP and +${stamRestore} Stamina.`
-      );
-      log = entry.log;
-      nextLogId = entry.nextLogId;
-    }
-  }
-
-  // Entering unlocked exit portal clears the Gate!
-  if (state.tiles[ny][nx] === 'portal') {
-    if (state.portalUnlocked) {
-      const clearBounty = Math.round(35 + state.depth * 22);
-      goldCollected += clearBounty;
-      events.push('victory');
-      const entry = appendLog(
-        log,
-        nextLogId,
-        'system',
-        `Gate ${state.depth} Cleared! Gate Bounty: +${clearBounty} Gold.`
-      );
-      return {
-        state: {
-          ...state,
-          playerPos: nextPos,
-          visibility,
-          pickups,
-          goldCollected,
-          playerHp,
-          playerStamina,
-          status: 'victory',
-          log: entry.log,
-          nextLogId: entry.nextLogId,
-        },
-        events,
-      };
-    } else {
-      const entry = appendLog(
-        log,
-        nextLogId,
-        'system',
-        'Exit Gate is sealed. Defeat the Gate Boss to open the portal.'
-      );
-      log = entry.log;
-      nextLogId = entry.nextLogId;
-    }
-  }
-
-  state = {
-    ...state,
-    playerPos: nextPos,
-    visibility,
-    pickups,
-    goldCollected,
-    playerHp,
-    playerStamina,
-    log,
-    nextLogId,
+    },
+    events,
   };
-
-  state = runEnemyTurns(state, rng, events);
-  return { state, events };
 }
 
 /**
- * Heavy Stamina skill: strikes all adjacent enemies with armor-piercing damage.
+ * Initiates turn-based combat against a monster challenge inside the current tile.
  */
-export function performPowerStrike(
+export function startTileCombat(
   prevState: DungeonRunState,
-  rng: () => number = Math.random
+  challengeId: string
 ): DungeonStepResult {
-  if (prevState.status !== 'exploring') {
+  if (prevState.status !== 'exploring' || prevState.activeCombatChallengeId !== null) {
     return { state: prevState, events: [] };
   }
-  if (prevState.playerStamina < POWER_STRIKE_STAMINA_COST) {
-    const entry = appendLog(
-      prevState.log,
-      prevState.nextLogId,
-      'system',
-      `Need ${POWER_STRIKE_STAMINA_COST} Stamina for Power Strike. Guard or drink a Stamina Potion.`
-    );
-    return {
-      state: { ...prevState, log: entry.log, nextLogId: entry.nextLogId },
-      events: [],
-    };
-  }
+  const tile = getCurrentTile(prevState);
+  if (!tile) return { state: prevState, events: [] };
 
-  const adjacent = prevState.monsters.filter(
-    (m) => Math.abs(m.x - prevState.playerPos.x) + Math.abs(m.y - prevState.playerPos.y) === 1
-  );
-  if (adjacent.length === 0) {
-    const entry = appendLog(
-      prevState.log,
-      prevState.nextLogId,
-      'system',
-      'No adjacent monsters in range for Power Strike.'
-    );
-    return {
-      state: { ...prevState, log: entry.log, nextLogId: entry.nextLogId },
-      events: [],
-    };
-  }
-
-  const events: DungeonStepResult['events'] = ['crit'];
-  let monsters = [...prevState.monsters];
-  let goldCollected = prevState.goldCollected;
-  let monstersSlain = prevState.monstersSlain;
-  let portalUnlocked = prevState.portalUnlocked;
-  let log = prevState.log;
-  let nextLogId = prevState.nextLogId;
-
-  for (const target of adjacent) {
-    const dmg = Math.max(
-      2,
-      Math.round(prevState.stats.attack * 1.85 - target.defense * 0.4)
-    );
-    const rem = target.hp - dmg;
-    if (rem <= 0) {
-      monsters = monsters.filter((m) => m.id !== target.id);
-      goldCollected += target.goldDrop;
-      monstersSlain += 1;
-      events.push('gold');
-      if (target.isBoss) portalUnlocked = true;
-      const entry = appendLog(
-        log,
-        nextLogId,
-        'loot',
-        `Power Strike cleaved ${target.name} for ${dmg} dmg · +${target.goldDrop} Gold${target.isBoss ? ' · Exit Gate Unlocked!' : ''}`
-      );
-      log = entry.log;
-      nextLogId = entry.nextLogId;
-    } else {
-      monsters = monsters.map((m) => (m.id === target.id ? { ...m, hp: rem } : m));
-      const entry = appendLog(
-        log,
-        nextLogId,
-        'player',
-        `Power Strike hit ${target.name} for ${dmg} dmg (${rem}/${target.maxHp} HP).`
-      );
-      log = entry.log;
-      nextLogId = entry.nextLogId;
-    }
-  }
-
-  let nextState: DungeonRunState = {
-    ...prevState,
-    playerStamina: prevState.playerStamina - POWER_STRIKE_STAMINA_COST,
-    guarding: false,
-    turnsElapsed: prevState.turnsElapsed + 1,
-    monsters,
-    goldCollected,
-    monstersSlain,
-    portalUnlocked,
-    log,
-    nextLogId,
-  };
-
-  nextState = runEnemyTurns(nextState, rng, events);
-  return { state: nextState, events };
-}
-
-export function performGuardTurn(
-  prevState: DungeonRunState,
-  rng: () => number = Math.random
-): DungeonStepResult {
-  if (prevState.status !== 'exploring') {
+  const challenge = tile.challenges.find((c) => c.id === challengeId);
+  if (!challenge || challenge.type !== 'combat' || challenge.cleared || !challenge.monster) {
     return { state: prevState, events: [] };
   }
-  const events: DungeonStepResult['events'] = ['guard'];
-  const stamGain = 18;
+
   const entry = appendLog(
     prevState.log,
     prevState.nextLogId,
-    'player',
-    `Braced stance: incoming damage halved this turn (+${stamGain} Stamina).`
+    'enemy',
+    `Turn-based battle started against ${challenge.monster.name} (${challenge.monster.hp} HP)!`
   );
 
-  const guardedState: DungeonRunState = {
-    ...prevState,
-    guarding: true,
-    playerStamina: Math.min(prevState.playerMaxStamina, prevState.playerStamina + stamGain),
-    turnsElapsed: prevState.turnsElapsed + 1,
-    log: entry.log,
-    nextLogId: entry.nextLogId,
+  return {
+    state: {
+      ...prevState,
+      activeCombatChallengeId: challenge.id,
+      combatTurnNumber: 1,
+      log: entry.log,
+      nextLogId: entry.nextLogId,
+    },
+    events: ['step'],
   };
+}
 
-  const afterEnemies = runEnemyTurns(guardedState, rng, events);
-  return { state: afterEnemies, events };
+/**
+ * Executes one player turn + enemy counter-turn in active tile combat using 1 of the 4
+ * equipped stat-linked Combat abilities (STR, AGI, VIT, END).
+ */
+export function executeCombatAbilityTurn(
+  prevState: DungeonRunState,
+  abilityId: string,
+  rng: () => number = Math.random
+): DungeonStepResult {
+  if (prevState.status !== 'exploring' || !prevState.activeCombatChallengeId) {
+    return { state: prevState, events: [] };
+  }
+
+  const activeChallenge = getActiveCombatChallenge(prevState);
+  if (!activeChallenge || !activeChallenge.monster || activeChallenge.cleared) {
+    return { state: prevState, events: [] };
+  }
+
+  const ability = prevState.equippedCombatAbilities.find((a) => a.id === abilityId);
+  if (!ability) return { state: prevState, events: [] };
+
+  if (prevState.playerStamina < ability.staminaCost) {
+    const entry = appendLog(
+      prevState.log,
+      prevState.nextLogId,
+      'system',
+      `Need ${ability.staminaCost} Stamina for ${ability.name}. Use a 0-cost ability or Stamina Potion.`
+    );
+    return {
+      state: { ...prevState, log: entry.log, nextLogId: entry.nextLogId },
+      events: [],
+    };
+  }
+
+  const events: DungeonEventType[] = [];
+  let playerHp = prevState.playerHp;
+  let playerStamina = Math.max(0, prevState.playerStamina - ability.staminaCost);
+  let goldCollected = prevState.goldCollected;
+  let monstersSlain = prevState.monstersSlain;
+  let challengesCleared = prevState.challengesCleared;
+  let log = prevState.log;
+  let nextLogId = prevState.nextLogId;
+  let status: DungeonRunStatus = prevState.status;
+  let activeCombatChallengeId: string | null = prevState.activeCombatChallengeId;
+
+  const nextGrid = prevState.grid.map((row) =>
+    row.map((cell) =>
+      cell
+        ? {
+            ...cell,
+            challenges: cell.challenges.map((c) => ({
+              ...c,
+              monster: c.monster ? { ...c.monster } : undefined,
+            })),
+          }
+        : null
+    )
+  );
+  const tileRef = nextGrid[prevState.playerPos.y][prevState.playerPos.x]!;
+  const challengeRef = tileRef.challenges.find((c) => c.id === activeChallenge.id)!;
+  const monster = challengeRef.monster!;
+
+  // 1) Player Turn: Ability scales directly with effectiveStats[ability.stat] + gear attack
+  const statVal = prevState.stats.effectiveStats[ability.stat];
+  const basePower = prevState.stats.attack * 0.62 + statVal * 1.38;
+  const dmgMult = ability.damageMultiplier ?? 1.0;
+  const pierce = ability.armorPierce ?? 0;
+  const effectiveEnemyDef = monster.defense * (1 - pierce) * 0.62;
+  const critChance = Math.min(0.85, prevState.stats.critChance + (ability.critBonus ?? 0));
+  const isCrit = rng() < critChance;
+
+  const damage = Math.max(
+    1,
+    Math.round((basePower * dmgMult - effectiveEnemyDef) * (isCrit ? 1.65 : 1.0))
+  );
+
+  monster.hp = Math.max(0, monster.hp - damage);
+  events.push(isCrit ? 'crit' : ability.damageReduction ? 'guard' : 'hit');
+
+  // Apply immediate self-effects (heal / stamina recovery)
+  const effectNotes: string[] = [];
+  if (ability.healPercent) {
+    const vitScale = 1 + prevState.stats.effectiveStats.vit * 0.006;
+    const healAmt = Math.max(4, Math.round(prevState.playerMaxHp * ability.healPercent * vitScale));
+    const before = playerHp;
+    playerHp = Math.min(prevState.playerMaxHp, playerHp + healAmt);
+    if (playerHp > before) effectNotes.push(`+${playerHp - before} HP`);
+  }
+  if (ability.staminaRestore) {
+    const endBonus = Math.floor(prevState.stats.effectiveStats.end * 0.15);
+    const stamAmt = ability.staminaRestore + endBonus;
+    playerStamina = Math.min(prevState.playerMaxStamina, playerStamina + stamAmt);
+    effectNotes.push(`+${stamAmt} STA`);
+  }
+
+  // Check if enemy defeated
+  if (monster.hp <= 0) {
+    challengeRef.cleared = true;
+    activeCombatChallengeId = null;
+    goldCollected += monster.goldDrop;
+    monstersSlain += 1;
+    challengesCleared += 1;
+    events.push('gold');
+
+    const killEntry = appendLog(
+      log,
+      nextLogId,
+      'loot',
+      `${ability.name} (${ability.stat.toUpperCase()}) defeated ${monster.name}${isCrit ? ' (CRIT!)' : ''} for ${damage} dmg · +${monster.goldDrop} Gold.`
+    );
+    log = killEntry.log;
+    nextLogId = killEntry.nextLogId;
+
+    if (monster.isBoss) {
+      const clearBounty = Math.round(40 + prevState.depth * 24);
+      goldCollected += clearBounty;
+      status = 'victory';
+      events.push('victory');
+      const winEntry = appendLog(
+        log,
+        nextLogId,
+        'system',
+        `Gate ${prevState.depth} Conquered! Gate Clear Bounty: +${clearBounty} Gold.`
+      );
+      log = winEntry.log;
+      nextLogId = winEntry.nextLogId;
+    }
+
+    return {
+      state: {
+        ...prevState,
+        grid: nextGrid,
+        playerHp,
+        playerStamina,
+        activeCombatChallengeId,
+        combatTurnNumber: 0,
+        goldCollected,
+        monstersSlain,
+        challengesCleared,
+        turnsElapsed: prevState.turnsElapsed + 1,
+        status,
+        log,
+        nextLogId,
+      },
+      events,
+    };
+  }
+
+  const hitEntry = appendLog(
+    log,
+    nextLogId,
+    'player',
+    `${ability.name} (${ability.stat.toUpperCase()}) hit ${monster.name}${isCrit ? ' (CRIT!)' : ''} for ${damage} dmg${effectNotes.length > 0 ? ` · ${effectNotes.join(', ')}` : ''}.`
+  );
+  log = hitEntry.log;
+  nextLogId = hitEntry.nextLogId;
+
+  // 2) Enemy Turn
+  monster.turnCounter += 1;
+  if (monster.isBoss && !monster.charging && monster.turnCounter % 3 === 0) {
+    monster.charging = true;
+    const chargeEntry = appendLog(
+      log,
+      nextLogId,
+      'enemy',
+      `${monster.name} gathers dark mana for a devastating strike next turn! Use a VIT guard or AGI dodge ability.`
+    );
+    log = chargeEntry.log;
+    nextLogId = chargeEntry.nextLogId;
+  } else {
+    const dodgeChance = Math.min(0.68, prevState.stats.dodgeChance + (ability.dodgeBonus ?? 0));
+    if (!monster.charging && rng() < dodgeChance) {
+      const dodgeEntry = appendLog(
+        log,
+        nextLogId,
+        'player',
+        `Evaded ${monster.name}'s counterattack!`
+      );
+      log = dodgeEntry.log;
+      nextLogId = dodgeEntry.nextLogId;
+    } else {
+      const wasCharging = monster.charging;
+      monster.charging = false;
+      const weakenMul = 1 - (ability.weakenEnemyPercent ?? 0);
+      const rawAtk = (wasCharging ? monster.attack * 1.65 : monster.attack) * weakenMul;
+      const mitigated = Math.max(1, Math.round(rawAtk - prevState.stats.defense * 0.72));
+      const reductionMul = 1 - (ability.damageReduction ?? 0);
+      const finalDamage = Math.max(1, Math.round(mitigated * reductionMul));
+
+      playerHp = Math.max(0, playerHp - finalDamage);
+      events.push('hurt');
+
+      const enemyEntry = appendLog(
+        log,
+        nextLogId,
+        'enemy',
+        `${monster.name} ${wasCharging ? 'unleashes a crushing blow' : 'strikes'} for ${finalDamage} dmg${ability.damageReduction ? ' (reduced)' : ''}.`
+      );
+      log = enemyEntry.log;
+      nextLogId = enemyEntry.nextLogId;
+
+      if (playerHp <= 0) {
+        status = 'defeat';
+        activeCombatChallengeId = null;
+        events.push('defeat');
+        const defeatEntry = appendLog(
+          log,
+          nextLogId,
+          'enemy',
+          `Fallen inside Gate ${prevState.depth}. Emergency recall recovered ${Math.floor(goldCollected * 0.5)} Gold.`
+        );
+        log = defeatEntry.log;
+        nextLogId = defeatEntry.nextLogId;
+      }
+    }
+  }
+
+  return {
+    state: {
+      ...prevState,
+      grid: nextGrid,
+      playerHp,
+      playerStamina,
+      activeCombatChallengeId,
+      combatTurnNumber: prevState.combatTurnNumber + 1,
+      goldCollected,
+      monstersSlain,
+      challengesCleared,
+      turnsElapsed: prevState.turnsElapsed + 1,
+      status,
+      log,
+      nextLogId,
+    },
+    events,
+  };
 }
 
 export function useDungeonPotion(
@@ -1206,3 +1635,5 @@ export function equipOwnedShopItem(
   }
   return current;
 }
+
+export type { AbilityCategory, AbilityStat, DungeonAbility };

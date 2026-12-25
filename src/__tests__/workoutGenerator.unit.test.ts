@@ -6,7 +6,9 @@ import {
   calculateNextIntensityMultiplier,
   generateMonthlyPlan,
   getPhysiquePrescription,
+  isExerciseAllowedForEquipment,
   modifyDayQuestExercises,
+  regenerateRemainingMonthlyPlan,
 } from '../lib/workoutGenerator';
 
 describe('Personalized Monthly Workout Generator & Quest Guardrails (Unit)', () => {
@@ -185,5 +187,115 @@ describe('Personalized Monthly Workout Generator & Quest Guardrails (Unit)', () 
         { exerciseId: 'nonexistent-move', target: 10, completed: 0, isCompleted: false },
       ])
     ).toThrow(/cannot be empty/i);
+  });
+
+  it('strictly filters generated quests to match available equipment including Bodyweight Only', () => {
+    const bwProfile = {
+      ...createInitialHunterProfile('u_bw', 'bw_hunter'),
+      fitnessLevel: 'advanced' as const,
+      level: 20,
+      equipmentType: 'bodyweight_only' as const,
+      goals: ['physical_appearance' as const, 'build_strength' as const, 'gain_muscle' as const],
+    };
+
+    const bwPlan = generateMonthlyPlan({
+      profile: bwProfile,
+      startDate: '2026-05-01',
+      offDays: [0],
+      monthNumber: 1,
+    });
+
+    const bwExerciseIds = bwPlan.days.flatMap((d) => d.exercises.map((e) => e.exerciseId));
+    expect(bwExerciseIds.length).toBeGreaterThan(0);
+    for (const id of bwExerciseIds) {
+      const def = EXERCISE_BY_ID[id];
+      expect(def).toBeDefined();
+      expect(isExerciseAllowedForEquipment(def, 'bodyweight_only')).toBe(true);
+      expect(def.category).not.toBe('weights');
+      expect(id).not.toBe('pull-ups');
+      expect(id).not.toBe('inverted-rows');
+    }
+
+    // Pull-Up Bar profile allows pull-ups/inverted-rows but excludes dumbbells
+    const barProfile = { ...bwProfile, equipmentType: 'pull_up_bar' as const };
+    const barPlan = generateMonthlyPlan({
+      profile: barProfile,
+      startDate: '2026-05-01',
+      offDays: [0],
+      monthNumber: 1,
+    });
+    for (const id of barPlan.days.flatMap((d) => d.exercises.map((e) => e.exerciseId))) {
+      expect(isExerciseAllowedForEquipment(EXERCISE_BY_ID[id], 'pull_up_bar')).toBe(true);
+      expect(EXERCISE_BY_ID[id].category).not.toBe('weights');
+    }
+
+    // Dumbbells profile allows dumbbells but excludes pull-up bar moves
+    const dbProfile = { ...bwProfile, equipmentType: 'dumbbells' as const };
+    const dbPlan = generateMonthlyPlan({
+      profile: dbProfile,
+      startDate: '2026-05-01',
+      offDays: [0],
+      monthNumber: 1,
+    });
+    const dbIds = dbPlan.days.flatMap((d) => d.exercises.map((e) => e.exerciseId));
+    expect(dbIds.some((id) => EXERCISE_BY_ID[id].category === 'weights')).toBe(true);
+    for (const id of dbIds) {
+      expect(isExerciseAllowedForEquipment(EXERCISE_BY_ID[id], 'dumbbells')).toBe(true);
+      expect(id).not.toBe('pull-ups');
+      expect(id).not.toBe('inverted-rows');
+    }
+  });
+
+  it('regenerates remaining days of the active month when equipment changes while preserving past/completed days', () => {
+    const fullGymProfile = {
+      ...createInitialHunterProfile('u_regen', 'gear_switcher'),
+      fitnessLevel: 'intermediate' as const,
+      level: 10,
+      equipmentType: 'full_gym' as const,
+      goals: ['build_strength' as const, 'gain_muscle' as const],
+    };
+
+    const initialPlan = generateMonthlyPlan({
+      profile: fullGymProfile,
+      startDate: '2026-05-01',
+      offDays: [0, 3],
+      monthNumber: 1,
+    });
+
+    // Mark Day 1 completed (past) and Day 2 missed (past)
+    const todayKey = initialPlan.days[4].date; // Day 5 is today
+    const progressedPlan = {
+      ...initialPlan,
+      days: initialPlan.days.map((d, idx) => {
+        if (idx === 0) return { ...d, status: 'completed' as const, xpEarned: 240 };
+        if (idx === 1) return { ...d, status: 'missed' as const };
+        return d;
+      }),
+    };
+
+    // Switch equipment to Bodyweight Only mid-month
+    const bwUpdatedProfile = { ...fullGymProfile, equipmentType: 'bodyweight_only' as const };
+    const { days: regeneratedDays } = regenerateRemainingMonthlyPlan(
+      progressedPlan,
+      bwUpdatedProfile,
+      [0, 3],
+      todayKey,
+      { forceEquipmentRegeneration: true }
+    );
+
+    // Past completed & missed days stay untouched
+    expect(regeneratedDays[0]).toEqual(progressedPlan.days[0]);
+    expect(regeneratedDays[1]).toEqual(progressedPlan.days[1]);
+
+    // Every remaining day (>= todayKey) must strictly follow Bodyweight Only equipment
+    const remainingDays = regeneratedDays.filter((d) => d.date >= todayKey && !d.isOffDay);
+    expect(remainingDays.length).toBeGreaterThan(10);
+    for (const day of remainingDays) {
+      for (const ex of day.exercises) {
+        expect(isExerciseAllowedForEquipment(EXERCISE_BY_ID[ex.exerciseId], 'bodyweight_only')).toBe(
+          true
+        );
+      }
+    }
   });
 });

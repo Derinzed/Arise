@@ -1,3 +1,7 @@
+import {
+  DEFAULT_EQUIPPED_COMBAT_IDS,
+  DEFAULT_EQUIPPED_EXPLORATION_IDS,
+} from '../data/config/abilities';
 import { CURRENT_SCHEMA_VERSION } from '../data/config/progression';
 import type { AvatarConfig, DungeonProgress, HunterProfile } from '../types/arise';
 
@@ -13,6 +17,8 @@ export const DEFAULT_DUNGEON_PROGRESS: DungeonProgress = {
   equippedShopWeaponId: '',
   equippedShopArmorId: '',
   equippedAccessoryId: '',
+  equippedExplorationAbilityIds: [...DEFAULT_EQUIPPED_EXPLORATION_IDS],
+  equippedCombatAbilityIds: [...DEFAULT_EQUIPPED_COMBAT_IDS],
 };
 
 export const DEFAULT_AVATAR_CONFIG: AvatarConfig = {
@@ -46,6 +52,7 @@ export function createInitialHunterProfile(uid: string, username: string): Hunte
     age: 24,
     unitSystem: 'imperial',
     fitnessLevel: 'beginner',
+    equipmentType: 'full_gym',
     goals: ['general_fitness'],
     offDays: [0, 3], // Default Sun & Wed off days (user selects before generating month)
     level: 1,
@@ -83,6 +90,7 @@ export function hydrateHunterProfile(raw: Partial<HunterProfile> & { uid: string
   return {
     ...defaults,
     ...raw,
+    equipmentType: raw.equipmentType ?? defaults.equipmentType,
     schemaVersion: Math.max(raw.schemaVersion ?? 1, CURRENT_SCHEMA_VERSION),
     stats: {
       ...defaults.stats,
@@ -108,6 +116,12 @@ export function hydrateHunterProfile(raw: Partial<HunterProfile> & { uid: string
       ownedShopItemIds: Array.isArray(raw.dungeon?.ownedShopItemIds)
         ? raw.dungeon.ownedShopItemIds
         : [],
+      equippedExplorationAbilityIds: Array.isArray(raw.dungeon?.equippedExplorationAbilityIds)
+        ? raw.dungeon.equippedExplorationAbilityIds
+        : [...DEFAULT_EQUIPPED_EXPLORATION_IDS],
+      equippedCombatAbilityIds: Array.isArray(raw.dungeon?.equippedCombatAbilityIds)
+        ? raw.dungeon.equippedCombatAbilityIds
+        : [...DEFAULT_EQUIPPED_COMBAT_IDS],
     },
   };
 }

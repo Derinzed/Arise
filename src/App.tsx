@@ -63,11 +63,16 @@ import {
   rollSpecialQuest,
 } from './lib/specialQuestEngine';
 import { getNormalizedDungeonProgress } from './lib/dungeonEngine';
-import { generateMonthlyPlan, modifyDayQuestExercises } from './lib/workoutGenerator';
+import {
+  generateMonthlyPlan,
+  modifyDayQuestExercises,
+  regenerateRemainingMonthlyPlan,
+} from './lib/workoutGenerator';
 import type {
   AvatarConfig,
   DailyQuestExercise,
   DungeonProgress,
+  EquipmentType,
   ExerciseDefinition,
   FitnessGoalId,
   FitnessLevel,
@@ -309,6 +314,7 @@ function AriseAppShell() {
     age: number;
     unitSystem: UnitSystem;
     fitnessLevel: FitnessLevel;
+    equipmentType: EquipmentType;
     goals: FitnessGoalId[];
     offDays: number[];
   }) => {
@@ -341,6 +347,7 @@ function AriseAppShell() {
         age: data.age,
         unitSystem: data.unitSystem,
         fitnessLevel: data.fitnessLevel,
+        equipmentType: data.equipmentType,
         goals: data.goals,
         offDays: data.offDays,
         activePlanId: month1.id,
@@ -547,6 +554,9 @@ function AriseAppShell() {
     if (!profile) return;
     setBusy(true);
     try {
+      const equipmentChanged =
+        (profile.equipmentType ?? 'full_gym') !== payload.equipmentType;
+
       const updatedProfile: HunterProfile = {
         ...profile,
         unitSystem: payload.unitSystem,
@@ -555,6 +565,7 @@ function AriseAppShell() {
         weightKg: payload.weightKg,
         heightCm: payload.heightCm,
         fitnessLevel: payload.fitnessLevel,
+        equipmentType: payload.equipmentType,
         goals: payload.goals,
         offDays: payload.offDays,
       };
@@ -566,49 +577,30 @@ function AriseAppShell() {
         weightKg: payload.weightKg,
         heightCm: payload.heightCm,
         fitnessLevel: payload.fitnessLevel,
+        equipmentType: payload.equipmentType,
         goals: payload.goals,
         offDays: payload.offDays,
       };
 
       let nextPlan = plan;
-      if (payload.recalibrateUpcoming && plan && plan.status !== 'completed') {
-        const refreshed = generateMonthlyPlan({
-          profile: updatedProfile,
-          startDate: plan.startDate,
-          offDays: payload.offDays,
-          monthNumber: plan.monthNumber,
-          previousIntensityMultiplier: plan.intensityMultiplier,
-          weeklyFeedback: 'challenging', // holds current multiplier cleanly
-          daysCount: plan.days.length,
-        });
+      const shouldRegenerateRemaining =
+        Boolean(plan && plan.status !== 'completed') &&
+        (payload.recalibrateUpcoming || equipmentChanged);
 
-        const mergedDays = plan.days.map((day, idx) => {
-          const freshDay = refreshed.days[idx];
-          const hasAnyProgress = day.exercises.some((ex) => ex.completed > 0);
-          const isLockedDay =
-            !freshDay ||
-            day.date < todayDateKey ||
-            day.status === 'completed' ||
-            day.status === 'missed' ||
-            day.customized ||
-            hasAnyProgress;
-          if (isLockedDay) {
-            return day;
-          }
-          return {
-            ...day,
-            isOffDay: freshDay.isOffDay,
-            status: freshDay.status,
-            focusTitle: freshDay.focusTitle,
-            exercises: freshDay.exercises,
-          };
-        });
+      if (shouldRegenerateRemaining && plan) {
+        const { days: mergedDays, offDays: nextOffDays } = regenerateRemainingMonthlyPlan(
+          plan,
+          updatedProfile,
+          payload.offDays,
+          todayDateKey,
+          { forceEquipmentRegeneration: equipmentChanged }
+        );
 
         await Promise.all([
           updateHunterProfileFields(profile.uid, profileUpdates),
-          updateMonthlyPlanSchedule(profile.uid, plan.id, mergedDays, refreshed.offDays),
+          updateMonthlyPlanSchedule(profile.uid, plan.id, mergedDays, nextOffDays),
         ]);
-        nextPlan = { ...plan, days: mergedDays, offDays: refreshed.offDays };
+        nextPlan = { ...plan, days: mergedDays, offDays: nextOffDays };
       } else {
         await updateHunterProfileFields(profile.uid, profileUpdates);
       }
@@ -616,9 +608,11 @@ function AriseAppShell() {
       setProfile(updatedProfile);
       setPlan(nextPlan);
       showToast(
-        payload.recalibrateUpcoming && plan && plan.status !== 'completed'
-          ? 'Profile settings saved & upcoming daily quests recalibrated.'
-          : 'Profile settings saved.'
+        equipmentChanged && plan && plan.status !== 'completed'
+          ? 'Equipment updated & remaining days of this month regenerated.'
+          : shouldRegenerateRemaining
+            ? 'Profile settings saved & upcoming daily quests recalibrated.'
+            : 'Profile settings saved.'
       );
     } finally {
       setBusy(false);
@@ -630,6 +624,7 @@ function AriseAppShell() {
     feedbackNote: string;
     offDays: number[];
     goals: FitnessGoalId[];
+    equipmentType: EquipmentType;
   }) => {
     if (!profile) return;
     setBusy(true);
@@ -649,6 +644,7 @@ function AriseAppShell() {
         ...profile,
         goals: payload.goals,
         offDays: payload.offDays,
+        equipmentType: payload.equipmentType,
       };
 
       const nextPlan = generateMonthlyPlan({
@@ -665,6 +661,7 @@ function AriseAppShell() {
       await updateHunterProfileFields(profile.uid, {
         goals: payload.goals,
         offDays: payload.offDays,
+        equipmentType: payload.equipmentType,
         activePlanId: nextPlan.id,
         lastEvaluatedDate: todayDateKey,
       });
@@ -675,6 +672,7 @@ function AriseAppShell() {
         ...profile,
         goals: payload.goals,
         offDays: payload.offDays,
+        equipmentType: payload.equipmentType,
         activePlanId: nextPlan.id,
         lastEvaluatedDate: todayDateKey,
       });

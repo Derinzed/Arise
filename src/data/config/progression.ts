@@ -1,4 +1,5 @@
 import type {
+  EquipmentType,
   FitnessGoalId,
   FitnessLevel,
   HunterRank,
@@ -6,6 +7,35 @@ import type {
   PhysiqueRankBand,
   WeeklyFeedbackOption,
 } from '../../types/arise';
+
+export interface EquipmentOptionConfig {
+  id: EquipmentType;
+  label: string;
+  summary: string;
+}
+
+export const EQUIPMENT_OPTIONS: EquipmentOptionConfig[] = [
+  {
+    id: 'bodyweight_only',
+    label: 'Bodyweight Only',
+    summary: 'Zero equipment needed. Floor calisthenics, core work, and walking/running cardio only.',
+  },
+  {
+    id: 'pull_up_bar',
+    label: 'Bodyweight + Pull-Up Bar',
+    summary: 'All bodyweight moves plus Pull-Ups and Inverted Rows (no dumbbells or gym weights).',
+  },
+  {
+    id: 'dumbbells',
+    label: 'Bodyweight + Dumbbells',
+    summary: 'Bodyweight moves paired with Dumbbell Squats, Rows, and Overhead Presses.',
+  },
+  {
+    id: 'full_gym',
+    label: 'Full Gym / All Equipment',
+    summary: 'Complete exercise library including bodyweight, pull-up bar, and weighted dumbbell work.',
+  },
+];
 
 export const CURRENT_SCHEMA_VERSION = 1;
 

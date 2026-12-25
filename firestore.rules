@@ -140,7 +140,8 @@ service cloud.firestore {
         && d.keys().hasOnly([
           'gold', 'highestGateCleared', 'totalMonstersSlain', 'totalRuns',
           'healthPotions', 'greaterHealthPotions', 'staminaPotions',
-          'ownedShopItemIds', 'equippedShopWeaponId', 'equippedShopArmorId', 'equippedAccessoryId'
+          'ownedShopItemIds', 'equippedShopWeaponId', 'equippedShopArmorId', 'equippedAccessoryId',
+          'equippedExplorationAbilityIds', 'equippedCombatAbilityIds'
         ])
         && d.gold is number && d.gold >= 0 && d.gold <= 100000000
         && d.highestGateCleared is number && d.highestGateCleared >= 0 && d.highestGateCleared <= 10000
@@ -152,7 +153,9 @@ service cloud.firestore {
         && isValidStringArray(d.ownedShopItemIds, 100)
         && d.equippedShopWeaponId is string && d.equippedShopWeaponId.size() <= 64
         && d.equippedShopArmorId is string && d.equippedShopArmorId.size() <= 64
-        && d.equippedAccessoryId is string && d.equippedAccessoryId.size() <= 64;
+        && d.equippedAccessoryId is string && d.equippedAccessoryId.size() <= 64
+        && (!('equippedExplorationAbilityIds' in d) || isValidStringArray(d.equippedExplorationAbilityIds, 4))
+        && (!('equippedCombatAbilityIds' in d) || isValidStringArray(d.equippedCombatAbilityIds, 4));
     }
 
     // Strict create-time key allowlist (updates enforce strict keys via affectedKeys().hasOnly)
@@ -173,7 +176,7 @@ service cloud.firestore {
           'streak', 'longestStreak', 'workoutsCompleted', 'specialQuestsCompleted',
           'stats', 'avatar', 'unlockedGearIds', 'revokedGearIds',
           'unlockedAchievementIds', 'levelUpRewards', 'lastEvaluatedDate',
-          'activePlanId', 'activeSpecialQuest', 'lastPenaltyNotice', 'dungeon',
+          'activePlanId', 'activeSpecialQuest', 'lastPenaltyNotice', 'dungeon', 'equipmentType',
           'createdAt', 'updatedAt'
         ]);
     }
@@ -189,6 +192,7 @@ service cloud.firestore {
         && data.age is number && data.age >= 10 && data.age <= 110
         && data.unitSystem in ['imperial', 'metric']
         && data.fitnessLevel in ['beginner', 'novice', 'intermediate', 'advanced']
+        && (!('equipmentType' in data) || data.equipmentType in ['bodyweight_only', 'pull_up_bar', 'dumbbells', 'full_gym'])
         && isValidStringArray(data.goals, 8)
         && isValidOffDaysArray(data.offDays)
         && data.level is number && data.level >= 1 && data.level <= 999
@@ -324,7 +328,7 @@ service cloud.firestore {
             && incoming().schemaVersion == existing().schemaVersion
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'onboardingComplete', 'gender', 'weightKg', 'heightCm', 'age',
-              'unitSystem', 'fitnessLevel', 'goals', 'offDays',
+              'unitSystem', 'fitnessLevel', 'equipmentType', 'goals', 'offDays',
               'level', 'xp', 'totalXp', 'streak', 'longestStreak',
               'workoutsCompleted', 'specialQuestsCompleted', 'stats',
               'avatar', 'unlockedGearIds', 'revokedGearIds',

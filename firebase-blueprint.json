@@ -125,6 +125,10 @@
           "type": "string",
           "enum": ["beginner", "novice", "intermediate", "advanced"]
         },
+        "equipmentType": {
+          "type": "string",
+          "enum": ["bodyweight_only", "pull_up_bar", "dumbbells", "full_gym"]
+        },
         "goals": {
           "type": "array"
         },

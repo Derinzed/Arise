@@ -11,6 +11,7 @@ import { EXERCISE_BY_ID, EXERCISE_LIBRARY } from '../data/exercises';
 import type {
   DailyQuestDay,
   DailyQuestExercise,
+  EquipmentType,
   ExerciseDefinition,
   FitnessGoalId,
   HunterProfile,
@@ -26,7 +27,7 @@ import { addDaysToDateKey, getDayOfWeekFromDateKey } from './dateUtils';
 export interface MonthlyPlanGenerationInput {
   profile: Pick<
     HunterProfile,
-    'uid' | 'gender' | 'weightKg' | 'heightCm' | 'age' | 'fitnessLevel' | 'goals' | 'level'
+    'uid' | 'gender' | 'weightKg' | 'heightCm' | 'age' | 'fitnessLevel' | 'goals' | 'level' | 'equipmentType'
   >;
   startDate: string; // YYYY-MM-DD
   offDays: number[]; // 0..6
@@ -35,6 +36,49 @@ export interface MonthlyPlanGenerationInput {
   weeklyFeedback?: WeeklyFeedbackOption;
   feedbackNote?: string;
   daysCount?: number; // Default 30
+}
+
+export type ExerciseEquipmentRequirement = 'none' | 'pull_up_bar' | 'dumbbells';
+
+/**
+ * Classifies what equipment an exercise requires so quest generation strictly honors
+ * the player's available equipment (including Bodyweight Only).
+ */
+export function getExerciseRequiredEquipment(
+  exercise: ExerciseDefinition
+): ExerciseEquipmentRequirement {
+  const eq = exercise.equipment.toLowerCase();
+  if (
+    exercise.category === 'weights' ||
+    eq.includes('dumbbell') ||
+    eq.includes('kettlebell') ||
+    eq.includes('barbell')
+  ) {
+    return 'dumbbells';
+  }
+  if (
+    exercise.id === 'pull-ups' ||
+    exercise.id === 'inverted-rows' ||
+    eq.includes('pull-up bar') ||
+    eq.includes('low bar') ||
+    eq.includes('rings')
+  ) {
+    return 'pull_up_bar';
+  }
+  return 'none';
+}
+
+export function isExerciseAllowedForEquipment(
+  exercise: ExerciseDefinition,
+  equipmentType: EquipmentType = 'full_gym'
+): boolean {
+  const req = getExerciseRequiredEquipment(exercise);
+  if (req === 'none') return true;
+  if (equipmentType === 'full_gym') return true;
+  if (equipmentType === 'bodyweight_only') return false;
+  if (equipmentType === 'pull_up_bar') return req === 'pull_up_bar';
+  if (equipmentType === 'dumbbells') return req === 'dumbbells';
+  return true;
 }
 
 const FOCUS_ROTATION = [
@@ -95,7 +139,7 @@ export function resolveEffectiveHunterRank(
  * and the hunter's current rank (level + starting fitness rank).
  */
 export function getPhysiquePrescription(
-  profile: Pick<HunterProfile, 'weightKg' | 'heightCm' | 'level' | 'fitnessLevel'>
+  profile: Pick<HunterProfile, 'weightKg' | 'heightCm' | 'level' | 'fitnessLevel' | 'equipmentType'>
 ): PhysiquePrescription {
   const bmi = computeBmi(profile.weightKg, profile.heightCm);
   const frameTier: PhysiqueFrameTier =
@@ -110,12 +154,20 @@ export function getPhysiquePrescription(
         : 'elite';
 
   const rule = PHYSIQUE_STRATEGY_TABLE[frameTier][rankBand];
+  const eqType = profile.equipmentType ?? 'full_gym';
+
+  const filterAllowed = (ids: string[]) =>
+    ids.filter((id) => {
+      const ex = EXERCISE_BY_ID[id];
+      return Boolean(ex && isExerciseAllowedForEquipment(ex, eqType));
+    });
 
   // Extra joint-impact protection for higher BMI frames before elite ranks
-  const priorityCardioIds =
-    bmi >= 31 && rankBand !== 'elite'
-      ? ['brisk-walking']
-      : [...rule.priorityCardioIds];
+  const priorityCardioIds = filterAllowed(
+    bmi >= 31 && rankBand !== 'elite' ? ['brisk-walking'] : [...rule.priorityCardioIds]
+  );
+  const priorityBodyweightIds = filterAllowed([...rule.priorityBodyweightIds]);
+  const priorityWeightIds = filterAllowed([...rule.priorityWeightIds]);
 
   return {
     frameTier,
@@ -124,10 +176,10 @@ export function getPhysiquePrescription(
     bmi,
     label: rule.label,
     focusSummary: rule.focusSummary,
-    priorityBodyweightIds: [...rule.priorityBodyweightIds],
-    priorityWeightIds: [...rule.priorityWeightIds],
-    priorityCardioIds,
-    includeWeightEveryDay: rule.includeWeightEveryDay,
+    priorityBodyweightIds,
+    priorityWeightIds,
+    priorityCardioIds: priorityCardioIds.length > 0 ? priorityCardioIds : ['brisk-walking'],
+    includeWeightEveryDay: rule.includeWeightEveryDay && priorityWeightIds.length > 0,
     repMultiplier: rule.repMultiplier,
     cardioMultiplier: rule.cardioMultiplier,
   };
@@ -223,19 +275,26 @@ function pickCardioExercise(
   maxDifficulty: number,
   goals: FitnessGoalId[],
   dayIndex: number,
+  equipmentType: EquipmentType,
   physique?: PhysiquePrescription | null
 ): ExerciseDefinition {
   if (physique && physique.priorityCardioIds.length > 0) {
     const physiqueCardios = physique.priorityCardioIds
       .map((id) => EXERCISE_BY_ID[id])
-      .filter((ex): ex is ExerciseDefinition => Boolean(ex && ex.category === 'cardio'));
+      .filter(
+        (ex): ex is ExerciseDefinition =>
+          Boolean(ex && ex.category === 'cardio' && isExerciseAllowedForEquipment(ex, equipmentType))
+      );
     if (physiqueCardios.length > 0) {
       return physiqueCardios[dayIndex % physiqueCardios.length];
     }
   }
 
   const cardios = EXERCISE_LIBRARY.filter(
-    (ex) => ex.category === 'cardio' && ex.difficulty <= Math.max(2, maxDifficulty)
+    (ex) =>
+      ex.category === 'cardio' &&
+      ex.difficulty <= Math.max(2, maxDifficulty) &&
+      isExerciseAllowedForEquipment(ex, equipmentType)
   );
   if (cardios.length === 0) {
     return EXERCISE_BY_ID['brisk-walking'] ?? EXERCISE_LIBRARY[0];
@@ -253,6 +312,7 @@ function selectDayExercises(
   trainingDayIndex: number,
   intensityMultiplier: number
 ): { focusTitle: string; exercises: DailyQuestExercise[] } {
+  const equipmentType: EquipmentType = profile.equipmentType ?? 'full_gym';
   const levelCfg = FITNESS_LEVEL_CONFIG[profile.fitnessLevel] ?? FITNESS_LEVEL_CONFIG.beginner;
   const effectiveRank = resolveEffectiveHunterRank(profile);
   const effectiveMaxDiff = Math.min(
@@ -278,10 +338,16 @@ function selectDayExercises(
     Boolean(physique?.includeWeightEveryDay);
 
   const bodyweightPool = EXERCISE_LIBRARY.filter(
-    (ex) => ex.category === 'bodyweight' && ex.difficulty <= effectiveMaxDiff
+    (ex) =>
+      ex.category === 'bodyweight' &&
+      ex.difficulty <= effectiveMaxDiff &&
+      isExerciseAllowedForEquipment(ex, equipmentType)
   );
   const weightPool = EXERCISE_LIBRARY.filter(
-    (ex) => ex.category === 'weights' && ex.difficulty <= Math.max(3, effectiveMaxDiff)
+    (ex) =>
+      ex.category === 'weights' &&
+      ex.difficulty <= Math.max(3, effectiveMaxDiff) &&
+      isExerciseAllowedForEquipment(ex, equipmentType)
   );
 
   // Score bodyweight exercises by physique priority (when selected), focus muscle match, and goal tag match
@@ -334,11 +400,14 @@ function selectDayExercises(
   }
 
   // Always include 1 walking/jogging/running cardio movement tailored to frame & rank
-  addUnique(pickCardioExercise(effectiveMaxDiff, profile.goals, trainingDayIndex, physique));
+  addUnique(
+    pickCardioExercise(effectiveMaxDiff, profile.goals, trainingDayIndex, equipmentType, physique)
+  );
 
-  // Ensure at least 1 exercise even if library were tiny
-  if (chosen.length === 0 && EXERCISE_LIBRARY.length > 0) {
-    addUnique(EXERCISE_LIBRARY[0]);
+  // Ensure at least 1 equipment-compatible exercise even if filters are narrow
+  if (chosen.length === 0) {
+    const fallback = EXERCISE_LIBRARY.find((ex) => isExerciseAllowedForEquipment(ex, equipmentType));
+    addUnique(fallback ?? EXERCISE_LIBRARY[0]);
   }
 
   const exercises: DailyQuestExercise[] = chosen.map((ex) => ({
@@ -472,5 +541,84 @@ export function modifyDayQuestExercises(
     exercises: normalized,
     customized: true,
     status: allDone ? 'completed' : 'pending',
+  };
+}
+
+/**
+ * Regenerates the remaining days of an active monthly plan starting at todayDateKey
+ * whenever equipment or profile settings change, keeping all past, completed, and missed
+ * days intact. When forceEquipmentRegeneration is true (equipment changed), every remaining
+ * uncompleted/non-missed day is regenerated to match the new equipment, carrying over any
+ * partial progress logged today on exercises that remain in the regenerated quest.
+ */
+export function regenerateRemainingMonthlyPlan(
+  plan: MonthlyPlan,
+  updatedProfile: MonthlyPlanGenerationInput['profile'],
+  offDays: number[],
+  todayDateKey: string,
+  options: { forceEquipmentRegeneration?: boolean } = {}
+): { days: DailyQuestDay[]; offDays: number[] } {
+  const refreshed = generateMonthlyPlan({
+    profile: updatedProfile,
+    startDate: plan.startDate,
+    offDays,
+    monthNumber: plan.monthNumber,
+    previousIntensityMultiplier: plan.intensityMultiplier,
+    weeklyFeedback: 'challenging', // holds current multiplier unchanged
+    daysCount: plan.days.length,
+  });
+
+  const forceEquip = Boolean(options.forceEquipmentRegeneration);
+
+  const mergedDays = plan.days.map((day, idx) => {
+    const freshDay = refreshed.days[idx];
+    const hasAnyProgress = day.exercises.some((ex) => ex.completed > 0);
+
+    // Always preserve historical, completed, or missed days
+    if (
+      !freshDay ||
+      day.date < todayDateKey ||
+      day.status === 'completed' ||
+      day.status === 'missed'
+    ) {
+      return day;
+    }
+
+    // If equipment did not change, also preserve manually customized or in-progress days
+    if (!forceEquip && (day.customized || hasAnyProgress)) {
+      return day;
+    }
+
+    // Carry over partial progress on exercises that still exist in the regenerated day
+    const priorProgressById = new Map<string, number>();
+    for (const ex of day.exercises) {
+      if (ex.completed > 0) {
+        priorProgressById.set(ex.exerciseId, ex.completed);
+      }
+    }
+
+    const nextExercises = freshDay.exercises.map((ex) => {
+      const carried = priorProgressById.get(ex.exerciseId) ?? 0;
+      const clamped = Math.min(ex.target, carried);
+      return {
+        ...ex,
+        completed: clamped,
+        isCompleted: clamped >= ex.target,
+      };
+    });
+
+    return {
+      ...day,
+      isOffDay: freshDay.isOffDay,
+      status: freshDay.status,
+      focusTitle: freshDay.focusTitle,
+      exercises: nextExercises,
+      customized: false,
+    };
+  });
+
+  return {
+    days: mergedDays,
+    offDays: refreshed.offDays,
   };
 }
