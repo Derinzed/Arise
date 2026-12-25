@@ -1,0 +1,6 @@
+{
+  "name": "Arise",
+  "description": "Solo Leveling-inspired personal training System with modular exercise library, personalized monthly quests, XP progression, unlockable gear, special quests, and offline-ready Android PWA support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

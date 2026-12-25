@@ -1,0 +1,298 @@
+{
+  "entities": {
+    "UsernameRecord": {
+      "title": "UsernameRecord",
+      "description": "Maps a unique normalized lowercase username to a Firebase Auth UID without storing PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "createdAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Registered administrator record persisted in Firestore for Admin Console live testing access.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "role", "grantedBy", "createdAt"]
+    },
+    "HunterProfile": {
+      "title": "HunterProfile",
+      "description": "Persistent RPG fitness profile for an Arise hunter including physical stats, goals, XP, level, avatar customization, gear unlocks, level-up rewards, achievements, and active special quest.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schemaVersion": {
+          "type": "number"
+        },
+        "onboardingComplete": {
+          "type": "boolean"
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["male", "female", "non-binary", "prefer-not-to-say"]
+        },
+        "weightKg": {
+          "type": "number"
+        },
+        "heightCm": {
+          "type": "number"
+        },
+        "age": {
+          "type": "number"
+        },
+        "unitSystem": {
+          "type": "string",
+          "enum": ["imperial", "metric"]
+        },
+        "fitnessLevel": {
+          "type": "string",
+          "enum": ["beginner", "novice", "intermediate", "advanced"]
+        },
+        "goals": {
+          "type": "array"
+        },
+        "offDays": {
+          "type": "array"
+        },
+        "level": {
+          "type": "number"
+        },
+        "xp": {
+          "type": "number"
+        },
+        "totalXp": {
+          "type": "number"
+        },
+        "streak": {
+          "type": "number"
+        },
+        "longestStreak": {
+          "type": "number"
+        },
+        "workoutsCompleted": {
+          "type": "number"
+        },
+        "specialQuestsCompleted": {
+          "type": "number"
+        },
+        "stats": {
+          "type": "object"
+        },
+        "avatar": {
+          "type": "object"
+        },
+        "unlockedGearIds": {
+          "type": "array"
+        },
+        "revokedGearIds": {
+          "type": "array"
+        },
+        "unlockedAchievementIds": {
+          "type": "array"
+        },
+        "levelUpRewards": {
+          "type": "array"
+        },
+        "lastEvaluatedDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "activePlanId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "activeSpecialQuest": {
+          "type": "object"
+        },
+        "lastPenaltyNotice": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "schemaVersion",
+        "onboardingComplete",
+        "gender",
+        "weightKg",
+        "heightCm",
+        "age",
+        "unitSystem",
+        "fitnessLevel",
+        "goals",
+        "offDays",
+        "level",
+        "xp",
+        "totalXp",
+        "streak",
+        "longestStreak",
+        "workoutsCompleted",
+        "specialQuestsCompleted",
+        "stats",
+        "avatar",
+        "unlockedGearIds",
+        "revokedGearIds",
+        "unlockedAchievementIds",
+        "levelUpRewards",
+        "lastEvaluatedDate",
+        "activePlanId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MonthlyPlan": {
+      "title": "MonthlyPlan",
+      "description": "A 30-day generated personalized training schedule with off days, weekly check-in calibration, and customizable daily quests.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hunterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "monthNumber": {
+          "type": "number"
+        },
+        "startDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "endDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "offDays": {
+          "type": "array"
+        },
+        "intensityMultiplier": {
+          "type": "number"
+        },
+        "weeklyFeedback": {
+          "type": "string",
+          "enum": ["initial", "too_easy", "just_right", "challenging", "too_tough"]
+        },
+        "feedbackNote": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed"]
+        },
+        "days": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "hunterId",
+        "monthNumber",
+        "startDate",
+        "endDate",
+        "offDays",
+        "intensityMultiplier",
+        "weeklyFeedback",
+        "feedbackNote",
+        "status",
+        "days",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/usernames/{usernameLower}": {
+      "schema": { "$ref": "#/entities/UsernameRecord" },
+      "description": "Unique lowercase username reservation documents mapping usernames to Firebase Auth UIDs."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Registered administrator accounts authorized to access the Arise Admin Console."
+    },
+    "/hunters/{hunterId}": {
+      "schema": { "$ref": "#/entities/HunterProfile" },
+      "description": "Private hunter profile, stats, XP, level-up rewards, gear, and avatar configuration owned by hunterId."
+    },
+    "/hunters/{hunterId}/monthlyPlans/{planId}": {
+      "schema": { "$ref": "#/entities/MonthlyPlan" },
+      "description": "Monthly workout schedule subcollection belonging to a specific hunter."
+    }
+  }
+}

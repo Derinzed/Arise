@@ -1,0 +1,230 @@
+export type Gender = 'male' | 'female' | 'non-binary' | 'prefer-not-to-say';
+export type UnitSystem = 'imperial' | 'metric';
+export type FitnessLevel = 'beginner' | 'novice' | 'intermediate' | 'advanced';
+export type ExerciseCategory = 'bodyweight' | 'cardio' | 'weights';
+export type ExerciseMetricType = 'reps' | 'seconds' | 'km';
+export type FitnessGoalId =
+  | 'build_strength'
+  | 'lose_weight'
+  | 'build_endurance'
+  | 'gain_muscle'
+  | 'improve_mobility'
+  | 'general_fitness';
+
+export type WeeklyFeedbackOption =
+  | 'initial'
+  | 'too_easy'
+  | 'just_right'
+  | 'challenging'
+  | 'too_tough';
+
+export type HunterRank = 'E' | 'D' | 'C' | 'B' | 'A' | 'S';
+
+export interface ExerciseVideoGuide {
+  youtubeId: string;
+  title: string;
+  durationLabel: string;
+  channelName: string;
+  animationKey:
+    | 'pushup'
+    | 'squat'
+    | 'pullup'
+    | 'plank'
+    | 'situp'
+    | 'lunge'
+    | 'burpee'
+    | 'walk'
+    | 'run'
+    | 'press'
+    | 'row'
+    | 'climber';
+}
+
+export interface ExerciseDefinition {
+  id: string;
+  name: string;
+  category: ExerciseCategory;
+  muscleGroups: string[];
+  difficulty: 1 | 2 | 3 | 4 | 5;
+  equipment: string;
+  metricType: ExerciseMetricType;
+  unitLabel: string;
+  baseTarget: number;
+  minTarget: number;
+  maxTarget: number;
+  scalingPerLevel: number;
+  xpReward: number;
+  primaryStat: keyof HunterStats;
+  description: string;
+  formCues: string[];
+  goalTags: FitnessGoalId[];
+  videoGuide: ExerciseVideoGuide;
+}
+
+export interface HunterStats {
+  str: number;
+  agi: number;
+  vit: number;
+  end: number;
+}
+
+export interface AvatarConfig {
+  bodyType: 'lean' | 'athletic' | 'broad';
+  hairStyle: 'sharp' | 'swept' | 'short' | 'long';
+  hairColor: string;
+  eyeGlow: string;
+  auraColor: string;
+  armorId: string;
+  weaponId: string;
+  cloakId: string;
+  title: string;
+}
+
+export type GearSlot = 'armor' | 'weapon' | 'cloak' | 'title';
+
+export interface GearItem {
+  id: string;
+  name: string;
+  slot: GearSlot;
+  unlockLevel: number;
+  specialQuestOnly?: boolean;
+  rarity: 'common' | 'rare' | 'epic' | 'legendary' | 'monarch';
+  description: string;
+  statBonus: Partial<HunterStats>;
+  accentColor: string;
+}
+
+export interface LevelUpReward {
+  id: string;
+  level: number;
+  earnedDate: string;
+  gearIds: string[];
+  statBonus: Partial<HunterStats>;
+  active: boolean;
+  revokedOnDate?: string;
+}
+
+export interface PenaltyNotice {
+  missedDate: string;
+  revokedRewards: Array<{
+    level: number;
+    gearIds: string[];
+    statBonus: Partial<HunterStats>;
+  }>;
+  message: string;
+  createdAtIso: string;
+}
+
+export interface SpecialQuestTemplate {
+  id: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  exerciseId: string;
+  targetValue: number;
+  xpReward: number;
+  statBonus: HunterStats;
+  rewardGearId?: string;
+}
+
+export interface ActiveSpecialQuest {
+  id: string;
+  templateId: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  exerciseId: string;
+  targetValue: number;
+  completedValue: number;
+  xpReward: number;
+  statBonus: HunterStats;
+  rewardGearId?: string;
+  triggeredDate: string;
+  status: 'available' | 'completed' | 'failed';
+}
+
+export interface AchievementDefinition {
+  id: string;
+  title: string;
+  description: string;
+  xpBonus: number;
+  category: 'quest' | 'level' | 'streak' | 'special' | 'customization';
+}
+
+export interface DailyQuestExercise {
+  exerciseId: string;
+  target: number;
+  completed: number;
+  isCompleted: boolean;
+}
+
+export interface DailyQuestDay {
+  date: string; // YYYY-MM-DD
+  dayNumber: number; // 1..30
+  dayOfWeek: number; // 0 (Sun) .. 6 (Sat)
+  isOffDay: boolean;
+  focusTitle: string;
+  exercises: DailyQuestExercise[];
+  status: 'pending' | 'completed' | 'missed' | 'rest';
+  xpEarned: number;
+  customized: boolean;
+  completedAtIso?: string;
+}
+
+export interface MonthlyPlan {
+  id: string;
+  hunterId: string;
+  monthNumber: number;
+  startDate: string;
+  endDate: string;
+  offDays: number[];
+  intensityMultiplier: number;
+  weeklyFeedback: WeeklyFeedbackOption;
+  feedbackNote: string;
+  status: 'active' | 'completed';
+  days: DailyQuestDay[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface HunterProfile {
+  uid: string;
+  username: string;
+  schemaVersion: number;
+  onboardingComplete: boolean;
+  gender: Gender;
+  weightKg: number;
+  heightCm: number;
+  age: number;
+  unitSystem: UnitSystem;
+  fitnessLevel: FitnessLevel;
+  goals: FitnessGoalId[];
+  offDays: number[];
+  level: number;
+  xp: number;
+  totalXp: number;
+  streak: number;
+  longestStreak: number;
+  workoutsCompleted: number;
+  specialQuestsCompleted: number;
+  stats: HunterStats;
+  avatar: AvatarConfig;
+  unlockedGearIds: string[];
+  revokedGearIds: string[];
+  unlockedAchievementIds: string[];
+  levelUpRewards: LevelUpReward[];
+  lastEvaluatedDate: string;
+  activePlanId: string;
+  activeSpecialQuest?: ActiveSpecialQuest | null;
+  lastPenaltyNotice?: PenaltyNotice | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AdminRecord {
+  uid: string;
+  username: string;
+  role: 'admin';
+  grantedBy: string;
+  createdAt?: unknown;
+}

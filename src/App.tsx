@@ -1,0 +1,747 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  BookOpen,
+  Calendar,
+  LogOut,
+  Shield,
+  Sword,
+  User as UserIcon,
+} from 'lucide-react';
+import { AdminConsoleView } from './components/AdminConsoleView';
+import { AuthScreen } from './components/AuthScreen';
+import { AvatarGearView } from './components/AvatarGearView';
+import { DailyQuestView } from './components/DailyQuestView';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { ExerciseLibraryView } from './components/ExerciseLibraryView';
+import { ExerciseVideoModal } from './components/ExerciseVideoModal';
+import { NextMonthModal } from './components/NextMonthModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { OnboardingFlow } from './components/OnboardingFlow';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { ScheduleView } from './components/ScheduleView';
+import {
+  deriveUsernameFromFirebaseUser,
+  resolveIsAdmin,
+  signOutHunter,
+} from './firebase/authService';
+import { auth } from './firebase/config';
+import {
+  completeMonthlyPlan,
+  createMonthlyPlanDoc,
+  ensureHunterProfileExists,
+  getMonthlyPlan,
+  updateHunterProfileFields,
+  updateMonthlyPlanDays,
+} from './firebase/hunterRepository';
+import { addDaysToDateKey, getTodayDateKey } from './lib/dateUtils';
+import {
+  applyXpAndProgression,
+  calculateDailyQuestXpAndStats,
+  evaluateMissedWorkouts,
+} from './lib/progressionEngine';
+import {
+  completeSpecialQuest,
+  failSpecialQuestWithoutPenalty,
+  rollSpecialQuest,
+} from './lib/specialQuestEngine';
+import { generateMonthlyPlan, modifyDayQuestExercises } from './lib/workoutGenerator';
+import type {
+  AvatarConfig,
+  DailyQuestExercise,
+  ExerciseDefinition,
+  FitnessGoalId,
+  FitnessLevel,
+  Gender,
+  HunterProfile,
+  MonthlyPlan,
+  UnitSystem,
+  WeeklyFeedbackOption,
+} from './types/arise';
+
+type ActiveView = 'quests' | 'library' | 'schedule' | 'hunter' | 'admin';
+
+function AriseAppShell() {
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  const [profile, setProfile] = useState<HunterProfile | null>(null);
+  const [plan, setPlan] = useState<MonthlyPlan | null>(null);
+  const [loadingData, setLoadingData] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const [activeView, setActiveView] = useState<ActiveView>('quests');
+  const [selectedExercise, setSelectedExercise] = useState<ExerciseDefinition | null>(null);
+  const [showNextMonthModal, setShowNextMonthModal] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const todayDateKey = getTodayDateKey();
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 4500);
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (!user) {
+        setProfile(null);
+        setPlan(null);
+        setIsAdmin(false);
+        setActiveView('quests');
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Load hunter profile & active monthly plan once authenticated
+  useEffect(() => {
+    if (!authReady || !firebaseUser) return;
+    let cancelled = false;
+
+    const loadSession = async () => {
+      setLoadingData(true);
+      try {
+        const username = deriveUsernameFromFirebaseUser(firebaseUser);
+        const [loadedProfile, adminFlag] = await Promise.all([
+          ensureHunterProfileExists(firebaseUser.uid, username),
+          resolveIsAdmin(firebaseUser),
+        ]);
+
+        if (cancelled) return;
+        setIsAdmin(adminFlag);
+
+        let loadedPlan: MonthlyPlan | null = null;
+        if (loadedProfile.activePlanId) {
+          loadedPlan = await getMonthlyPlan(firebaseUser.uid, loadedProfile.activePlanId);
+        }
+
+        if (cancelled) return;
+
+        // Evaluate any missed scheduled training days since last login
+        if (loadedPlan && loadedProfile.onboardingComplete) {
+          const evalResult = evaluateMissedWorkouts(loadedProfile, loadedPlan, todayDateKey);
+          if (evalResult.penaltyTriggered) {
+            await Promise.all([
+              updateMonthlyPlanDays(firebaseUser.uid, evalResult.plan.id, evalResult.plan.days),
+              updateHunterProfileFields(firebaseUser.uid, {
+                streak: evalResult.profile.streak,
+                stats: evalResult.profile.stats,
+                avatar: evalResult.profile.avatar,
+                unlockedGearIds: evalResult.profile.unlockedGearIds,
+                revokedGearIds: evalResult.profile.revokedGearIds,
+                levelUpRewards: evalResult.profile.levelUpRewards,
+                lastEvaluatedDate: evalResult.profile.lastEvaluatedDate,
+                lastPenaltyNotice: evalResult.profile.lastPenaltyNotice,
+              }),
+            ]);
+            if (!cancelled) {
+              setProfile(evalResult.profile);
+              setPlan(evalResult.plan);
+            }
+            return;
+          }
+        }
+
+        setProfile(loadedProfile);
+        setPlan(loadedPlan);
+      } finally {
+        if (!cancelled) setLoadingData(false);
+      }
+    };
+
+    void loadSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, firebaseUser, todayDateKey]);
+
+  const handleCompleteOnboarding = async (data: {
+    gender: Gender;
+    weightKg: number;
+    heightCm: number;
+    age: number;
+    unitSystem: UnitSystem;
+    fitnessLevel: FitnessLevel;
+    goals: FitnessGoalId[];
+    offDays: number[];
+  }) => {
+    if (!profile) return;
+    setBusy(true);
+    try {
+      const updatedProfile: HunterProfile = {
+        ...profile,
+        ...data,
+        onboardingComplete: true,
+        lastEvaluatedDate: todayDateKey,
+      };
+      const month1 = generateMonthlyPlan({
+        profile: updatedProfile,
+        startDate: todayDateKey,
+        offDays: data.offDays,
+        monthNumber: 1,
+        weeklyFeedback: 'initial',
+      });
+
+      await createMonthlyPlanDoc(month1);
+      await updateHunterProfileFields(profile.uid, {
+        onboardingComplete: true,
+        gender: data.gender,
+        weightKg: data.weightKg,
+        heightCm: data.heightCm,
+        age: data.age,
+        unitSystem: data.unitSystem,
+        fitnessLevel: data.fitnessLevel,
+        goals: data.goals,
+        offDays: data.offDays,
+        activePlanId: month1.id,
+        lastEvaluatedDate: todayDateKey,
+      });
+
+      setProfile({ ...updatedProfile, activePlanId: month1.id });
+      setPlan(month1);
+      showToast('Month 1 Quest Plan generated. Your training begins today.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpdateExerciseProgress = async (
+    dayDate: string,
+    exerciseId: string,
+    nextCompleted: number
+  ) => {
+    if (!profile || !plan) return;
+    setBusy(true);
+    try {
+      const targetDay = plan.days.find((d) => d.date === dayDate);
+      if (!targetDay || targetDay.isOffDay) return;
+
+      const wasAlreadyCompleted = targetDay.status === 'completed';
+      const updatedExercises = targetDay.exercises.map((ex) => {
+        if (ex.exerciseId !== exerciseId) return ex;
+        const clamped = Math.max(0, Math.min(ex.target, nextCompleted));
+        return {
+          ...ex,
+          completed: clamped,
+          isCompleted: clamped >= ex.target,
+        };
+      });
+
+      const allComplete = updatedExercises.every((ex) => ex.isCompleted);
+
+      let nextProfile = profile;
+      let earnedXpToday = targetDay.xpEarned;
+
+      if (allComplete && !wasAlreadyCompleted) {
+        const nextStreak = profile.streak + 1;
+        const { xp, statGains } = calculateDailyQuestXpAndStats(
+          { ...targetDay, exercises: updatedExercises },
+          nextStreak
+        );
+        earnedXpToday = xp;
+
+        const preProgression: HunterProfile = {
+          ...profile,
+          streak: nextStreak,
+          longestStreak: Math.max(profile.longestStreak, nextStreak),
+          workoutsCompleted: profile.workoutsCompleted + 1,
+        };
+        const xpResult = applyXpAndProgression(preProgression, xp, dayDate, statGains);
+        nextProfile = xpResult.profile;
+
+        // Roll the exact 1% chance for a Special Quest!
+        const specialQuest = rollSpecialQuest(dayDate);
+        if (specialQuest) {
+          nextProfile = {
+            ...nextProfile,
+            activeSpecialQuest: specialQuest,
+          };
+        }
+
+        const updatedDays = plan.days.map((d) =>
+          d.date === dayDate
+            ? {
+                ...d,
+                exercises: updatedExercises,
+                status: 'completed' as const,
+                xpEarned: earnedXpToday,
+                completedAtIso: new Date().toISOString(),
+              }
+            : d
+        );
+
+        await Promise.all([
+          updateMonthlyPlanDays(profile.uid, plan.id, updatedDays),
+          updateHunterProfileFields(profile.uid, {
+            level: nextProfile.level,
+            xp: nextProfile.xp,
+            totalXp: nextProfile.totalXp,
+            streak: nextProfile.streak,
+            longestStreak: nextProfile.longestStreak,
+            workoutsCompleted: nextProfile.workoutsCompleted,
+            stats: nextProfile.stats,
+            unlockedGearIds: nextProfile.unlockedGearIds,
+            revokedGearIds: nextProfile.revokedGearIds,
+            unlockedAchievementIds: nextProfile.unlockedAchievementIds,
+            levelUpRewards: nextProfile.levelUpRewards,
+            activeSpecialQuest: nextProfile.activeSpecialQuest ?? null,
+          }),
+        ]);
+
+        setPlan({ ...plan, days: updatedDays });
+        setProfile(nextProfile);
+
+        if (specialQuest) {
+          showToast(`Daily Quest Cleared (+${xp} XP) — A rare 1% Special Quest appeared!`);
+        } else if (xpResult.leveledUp) {
+          showToast(`Level Up! Reached Level ${nextProfile.level} (+${xp} XP)`);
+        } else {
+          showToast(`Daily Quest Cleared! Earned +${xp} XP.`);
+        }
+      } else {
+        const updatedDays = plan.days.map((d) =>
+          d.date === dayDate ? { ...d, exercises: updatedExercises } : d
+        );
+        await updateMonthlyPlanDays(profile.uid, plan.id, updatedDays);
+        setPlan({ ...plan, days: updatedDays });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveQuestEdits = async (dayDate: string, nextExercises: DailyQuestExercise[]) => {
+    if (!profile || !plan) return;
+    const targetDay = plan.days.find((d) => d.date === dayDate);
+    if (!targetDay) return;
+
+    const modifiedDay = modifyDayQuestExercises(targetDay, nextExercises);
+    const updatedDays = plan.days.map((d) => (d.date === dayDate ? modifiedDay : d));
+
+    await updateMonthlyPlanDays(profile.uid, plan.id, updatedDays);
+    setPlan({ ...plan, days: updatedDays });
+    showToast('Daily quest exercises updated.');
+  };
+
+  const handleCompleteSpecialQuest = async () => {
+    if (!profile) return;
+    setBusy(true);
+    try {
+      const result = completeSpecialQuest(profile, todayDateKey);
+      const nextProfile = result.profile;
+
+      await updateHunterProfileFields(profile.uid, {
+        level: nextProfile.level,
+        xp: nextProfile.xp,
+        totalXp: nextProfile.totalXp,
+        specialQuestsCompleted: nextProfile.specialQuestsCompleted,
+        stats: nextProfile.stats,
+        unlockedGearIds: nextProfile.unlockedGearIds,
+        revokedGearIds: nextProfile.revokedGearIds,
+        unlockedAchievementIds: nextProfile.unlockedAchievementIds,
+        levelUpRewards: nextProfile.levelUpRewards,
+        activeSpecialQuest: nextProfile.activeSpecialQuest ?? null,
+      });
+
+      setProfile(nextProfile);
+      showToast(
+        result.leveledUp
+          ? `Special Quest Conquered! Reached Level ${nextProfile.level} & claimed Sovereign rewards!`
+          : 'Special Quest Conquered! Heavy XP and Relic rewards claimed!'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeclineSpecialQuest = async () => {
+    if (!profile) return;
+    setBusy(true);
+    try {
+      const nextProfile = failSpecialQuestWithoutPenalty(profile);
+      await updateHunterProfileFields(profile.uid, {
+        activeSpecialQuest: nextProfile.activeSpecialQuest ?? null,
+      });
+      setProfile(nextProfile);
+      showToast('Special Quest skipped. Zero penalties applied.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDismissPenaltyNotice = async () => {
+    if (!profile) return;
+    setBusy(true);
+    try {
+      await updateHunterProfileFields(profile.uid, { lastPenaltyNotice: null });
+      setProfile({ ...profile, lastPenaltyNotice: null });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveAvatar = async (avatar: AvatarConfig) => {
+    if (!profile) return;
+    setBusy(true);
+    try {
+      await updateHunterProfileFields(profile.uid, { avatar });
+      setProfile({ ...profile, avatar });
+      showToast('Avatar and equipment saved.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGenerateNextMonth = async (payload: {
+    weeklyFeedback: WeeklyFeedbackOption;
+    feedbackNote: string;
+    offDays: number[];
+  }) => {
+    if (!profile) return;
+    setBusy(true);
+    try {
+      const nextMonthNum = (plan?.monthNumber ?? 0) + 1;
+      if (plan && plan.status !== 'completed') {
+        await completeMonthlyPlan(
+          profile.uid,
+          plan.id,
+          plan.days,
+          payload.weeklyFeedback,
+          payload.feedbackNote
+        );
+      }
+
+      const nextPlan = generateMonthlyPlan({
+        profile,
+        startDate: todayDateKey,
+        offDays: payload.offDays,
+        monthNumber: nextMonthNum,
+        previousIntensityMultiplier: plan?.intensityMultiplier ?? 1.0,
+        weeklyFeedback: payload.weeklyFeedback,
+        feedbackNote: payload.feedbackNote,
+      });
+
+      await createMonthlyPlanDoc(nextPlan);
+      await updateHunterProfileFields(profile.uid, {
+        offDays: payload.offDays,
+        activePlanId: nextPlan.id,
+        lastEvaluatedDate: todayDateKey,
+      });
+
+      setPlan(nextPlan);
+      setProfile({
+        ...profile,
+        offDays: payload.offDays,
+        activePlanId: nextPlan.id,
+        lastEvaluatedDate: todayDateKey,
+      });
+      showToast(`Month ${nextMonthNum} generated (${nextPlan.intensityMultiplier}x intensity).`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Admin Console Live Test Handlers
+  const handleAdminGrantXp = async (amount: number) => {
+    if (!profile) return;
+    setBusy(true);
+    try {
+      const result = applyXpAndProgression(profile, amount, todayDateKey);
+      const next = result.profile;
+      await updateHunterProfileFields(profile.uid, {
+        level: next.level,
+        xp: next.xp,
+        totalXp: next.totalXp,
+        stats: next.stats,
+        unlockedGearIds: next.unlockedGearIds,
+        revokedGearIds: next.revokedGearIds,
+        unlockedAchievementIds: next.unlockedAchievementIds,
+        levelUpRewards: next.levelUpRewards,
+      });
+      setProfile(next);
+      showToast(
+        result.leveledUp
+          ? `[Admin] Granted +${amount} XP → Level ${next.level}!`
+          : `[Admin] Granted +${amount} XP.`
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdminForceSpecialQuest = async () => {
+    if (!profile) return;
+    setBusy(true);
+    try {
+      const sq = rollSpecialQuest(todayDateKey, Math.random, true);
+      await updateHunterProfileFields(profile.uid, { activeSpecialQuest: sq });
+      setProfile({ ...profile, activeSpecialQuest: sq });
+      setActiveView('quests');
+      showToast('[Admin] Forced 1% Special Quest trigger.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdminSimulateMissedDay = async () => {
+    if (!profile || !plan) return;
+    setBusy(true);
+    try {
+      // Simulate evaluating on the day after the first pending training day
+      const pendingDay = plan.days.find((d) => !d.isOffDay && d.status === 'pending');
+      const syntheticToday = pendingDay
+        ? addDaysToDateKey(pendingDay.date, 1)
+        : addDaysToDateKey(todayDateKey, 2);
+
+      const evalRes = evaluateMissedWorkouts(profile, plan, syntheticToday);
+      if (evalRes.penaltyTriggered) {
+        await Promise.all([
+          updateMonthlyPlanDays(profile.uid, evalRes.plan.id, evalRes.plan.days),
+          updateHunterProfileFields(profile.uid, {
+            streak: evalRes.profile.streak,
+            stats: evalRes.profile.stats,
+            avatar: evalRes.profile.avatar,
+            unlockedGearIds: evalRes.profile.unlockedGearIds,
+            revokedGearIds: evalRes.profile.revokedGearIds,
+            levelUpRewards: evalRes.profile.levelUpRewards,
+            lastEvaluatedDate: todayDateKey,
+            lastPenaltyNotice: evalRes.profile.lastPenaltyNotice,
+          }),
+        ]);
+        setPlan(evalRes.plan);
+        setProfile({ ...evalRes.profile, lastEvaluatedDate: todayDateKey });
+        setActiveView('quests');
+        showToast('[Admin] Simulated missed workout day penalty.');
+      } else {
+        showToast('[Admin] No pending training days left to miss. Reset today first.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdminResetTodayQuest = async () => {
+    if (!profile || !plan) return;
+    setBusy(true);
+    try {
+      const updatedDays = plan.days.map((d) => {
+        if (d.date !== todayDateKey || d.isOffDay) return d;
+        return {
+          ...d,
+          status: 'pending' as const,
+          xpEarned: 0,
+          exercises: d.exercises.map((ex) => ({ ...ex, completed: 0, isCompleted: false })),
+        };
+      });
+      await updateMonthlyPlanDays(profile.uid, plan.id, updatedDays);
+      setPlan({ ...plan, days: updatedDays });
+      showToast("[Admin] Reset today's quest progress.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!authReady || (firebaseUser && loadingData && !profile)) {
+    return (
+      <div className="min-h-screen bg-[#060B18] text-slate-100 flex items-center justify-center p-6">
+        <div className="system-window system-corner rounded-xl px-8 py-6 text-center space-y-2">
+          <p className="font-display text-xl font-bold text-sky-300 system-glow-text">Arise</p>
+          <p className="text-xs text-slate-400">Synchronizing Hunter Data...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!firebaseUser || !profile) {
+    return (
+      <>
+        <AuthScreen />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  if (!profile.onboardingComplete) {
+    return (
+      <>
+        <OnboardingFlow profile={profile} saving={busy} onComplete={handleCompleteOnboarding} />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  const navItems: Array<{ id: ActiveView; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'quests', label: 'Quests', icon: Sword },
+    { id: 'library', label: 'Library', icon: BookOpen },
+    { id: 'schedule', label: 'Schedule', icon: Calendar },
+    { id: 'hunter', label: 'Hunter', icon: UserIcon },
+    ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin', icon: Shield }] : []),
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#060B18] text-slate-100 flex flex-col">
+      {/* Desktop & Mobile Top Navigation Bar (Strict 3-Zone Contract) */}
+      <header className="sticky top-0 z-30 h-14 lg:h-16 bg-[#060B18]/92 backdrop-blur-md border-b border-sky-400/20">
+        <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+          {/* Zone 1: Single-line Brand Wordmark */}
+          <button
+            type="button"
+            onClick={() => setActiveView('quests')}
+            className="font-display text-xl lg:text-2xl font-bold tracking-wider text-sky-300 system-glow-text whitespace-nowrap shrink-0"
+          >
+            Arise
+          </button>
+
+          {/* Zone 2: Desktop Single-Line Text Navigation */}
+          <nav className="hidden lg:flex items-center gap-7 text-sm font-medium" aria-label="Primary">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveView(item.id)}
+                className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  activeView === item.id
+                    ? 'border-sky-400 text-white font-semibold'
+                    : 'border-transparent text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          {/* Zone 3: Action Controls */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={() => void signOutHunter()}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-700 hover:border-slate-500 text-slate-300 hover:text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Sign Out</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Container */}
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 pb-24 lg:pb-10">
+        {activeView === 'quests' && (
+          <DailyQuestView
+            profile={profile}
+            plan={plan}
+            todayDateKey={todayDateKey}
+            busy={busy}
+            onUpdateExerciseProgress={handleUpdateExerciseProgress}
+            onSaveQuestEdits={handleSaveQuestEdits}
+            onCompleteSpecialQuest={handleCompleteSpecialQuest}
+            onDeclineSpecialQuest={handleDeclineSpecialQuest}
+            onDismissPenaltyNotice={handleDismissPenaltyNotice}
+            onOpenNextMonthModal={() => setShowNextMonthModal(true)}
+            onInspectExercise={(ex) => setSelectedExercise(ex)}
+          />
+        )}
+
+        {activeView === 'library' && (
+          <ExerciseLibraryView onSelectExercise={(ex) => setSelectedExercise(ex)} />
+        )}
+
+        {activeView === 'schedule' && (
+          <ScheduleView
+            plan={plan}
+            todayDateKey={todayDateKey}
+            onOpenNextMonthModal={() => setShowNextMonthModal(true)}
+          />
+        )}
+
+        {activeView === 'hunter' && (
+          <AvatarGearView profile={profile} saving={busy} onSaveAvatar={handleSaveAvatar} />
+        )}
+
+        {activeView === 'admin' && isAdmin && (
+          <AdminConsoleView
+            currentUid={firebaseUser.uid}
+            profile={profile}
+            plan={plan}
+            busy={busy}
+            onGrantXp={handleAdminGrantXp}
+            onForceSpecialQuest={handleAdminForceSpecialQuest}
+            onSimulateMissedDay={handleAdminSimulateMissedDay}
+            onResetTodayQuest={handleAdminResetTodayQuest}
+            onOpenNextMonthModal={() => setShowNextMonthModal(true)}
+          />
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation Bar (Android PWA Thumb Zone) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#060B18]/95 backdrop-blur-md border-t border-sky-400/20 pb-safe"
+      >
+        <div
+          className={`grid h-16 items-center ${
+            navItems.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
+          }`}
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveView(item.id)}
+                className={`min-h-[48px] flex flex-col items-center justify-center gap-1 transition-colors ${
+                  active ? 'text-sky-300' : 'text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[11px] font-medium leading-none">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* System Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed top-20 right-4 z-50 max-w-sm system-window rounded-xl px-4 py-3 text-xs font-medium text-sky-100"
+        >
+          {toast}
+        </div>
+      )}
+
+      {/* Modals */}
+      <ExerciseVideoModal exercise={selectedExercise} onClose={() => setSelectedExercise(null)} />
+
+      {showNextMonthModal && (
+        <NextMonthModal
+          currentMonthNumber={plan?.monthNumber ?? 1}
+          defaultOffDays={profile.offDays}
+          generating={busy}
+          onGenerate={handleGenerateNextMonth}
+          onClose={() => setShowNextMonthModal(false)}
+        />
+      )}
+
+      <OfflineIndicator />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AriseAppShell />
+    </ErrorBoundary>
+  );
+}

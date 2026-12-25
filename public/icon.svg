@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="68%">
+      <stop offset="0%" stop-color="#102042" />
+      <stop offset="100%" stop-color="#060B18" />
+    </radialGradient>
+    <linearGradient id="blade" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#E0F2FE" />
+      <stop offset="45%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#0284C7" />
+    </linearGradient>
+    <filter id="glow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="8" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="url(#bg)" />
+  <rect x="28" y="28" width="456" height="456" rx="74" fill="none" stroke="#38BDF8" stroke-opacity="0.32" stroke-width="4" />
+  <g filter="url(#glow)">
+    <polygon points="256,82 288,284 256,348 224,284" fill="url(#blade)" />
+    <polygon points="256,120 270,278 256,314 242,278" fill="#E0F2FE" fill-opacity="0.7" />
+    <polygon points="200,260 118,176 156,282 216,320" fill="#38BDF8" fill-opacity="0.82" />
+    <polygon points="312,260 394,176 356,282 296,320" fill="#38BDF8" fill-opacity="0.82" />
+    <polygon points="256,356 298,386 256,430 214,386" fill="#0EA5E9" />
+    <polygon points="256,374 278,388 256,410 234,388" fill="#E0F2FE" />
+  </g>
+</svg>
