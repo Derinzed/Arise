@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Breathe rhythmically (e.g. 3 steps inhale, 3 steps exhale).',
     'Slow to a walk briefly if needed rather than breaking posture.',
   ],
-  goalTags: ['lose_weight', 'build_endurance', 'general_fitness'],
+  goalTags: ['lose_weight', 'physical_appearance', 'build_endurance', 'general_fitness'],
   videoGuide: {
     youtubeId: '_kGESn8ArrU',
     title: 'Proper Running & Jogging Form',

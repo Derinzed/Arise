@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Maintain tight glutes and neutral neck alignment throughout each rep.',
     'Press cleanly to lockout while squeezing your triceps at the top.',
   ],
-  goalTags: ['build_strength', 'gain_muscle'],
+  goalTags: ['build_strength', 'gain_muscle', 'physical_appearance'],
   videoGuide: {
     youtubeId: 'J0DnG1_S92I',
     title: 'How To Do Diamond Push-Ups',

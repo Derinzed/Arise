@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Lower your sternum toward the edge of the surface with controlled tempo.',
     'Drive through your palms to full lockout at the top.',
   ],
-  goalTags: ['general_fitness', 'lose_weight', 'improve_mobility', 'build_strength'],
+  goalTags: ['general_fitness', 'physical_appearance', 'lose_weight', 'improve_mobility', 'build_strength'],
   videoGuide: {
     youtubeId: 'Me9bHNFQgOA',
     title: 'Incline Push-Up Proper Form Guide',

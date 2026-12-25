@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Pause briefly at peak contraction without shrugging toward your ears.',
     'Extend your arms fully with control on each descent.',
   ],
-  goalTags: ['build_strength', 'gain_muscle', 'general_fitness', 'improve_mobility'],
+  goalTags: ['build_strength', 'gain_muscle', 'physical_appearance', 'general_fitness', 'improve_mobility'],
   videoGuide: {
     youtubeId: 'hXTc1mDnZCw',
     title: 'Inverted Row Form Tutorial',

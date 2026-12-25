@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Snap feet back toward your hands and explode upward with hands overhead.',
     'Land softly on the balls of your feet straight into the next rep.',
   ],
-  goalTags: ['lose_weight', 'build_endurance', 'general_fitness'],
+  goalTags: ['lose_weight', 'physical_appearance', 'build_endurance', 'general_fitness'],
   videoGuide: {
     youtubeId: 'TU8QYVW0gDU',
     title: 'How To Do A Proper Burpee',

@@ -1,20 +1,27 @@
 import {
   createUserWithEmailAndPassword,
-  GoogleAuthProvider,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut,
   type User,
 } from 'firebase/auth';
+import type { HunterProfile } from '../types/arise';
 import { auth } from './config';
 import {
   checkIsRegisteredAdmin,
+  claimInitialAdminInFirestore,
   ensureHunterProfileExists,
+  isAdminBootstrapClaimed,
   reserveUsername,
 } from './hunterRepository';
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'WWJD144000@gmail.com';
+export const RESERVED_ADMIN_USERNAME = 'admin';
 const USERNAME_REGEX = /^[a-zA-Z0-9_-]{3,24}$/;
+
+// Deduplicates concurrent post-auth initialization between signUp/signIn and onAuthStateChanged
+const inFlightSessionInit = new Map<
+  string,
+  Promise<{ profile: HunterProfile; isAdmin: boolean }>
+>();
 
 export function normalizeUsername(username: string): string {
   return username.trim().toLowerCase();
@@ -55,6 +62,56 @@ export function deriveUsernameFromFirebaseUser(user: User): string {
   return base.length >= 3 ? base : `hunter_${user.uid.slice(0, 6)}`;
 }
 
+/**
+ * Single deduplicated session initializer shared by signUp, signIn, and onAuthStateChanged.
+ * Guarantees atomic profile creation, one-time admin bootstrap claim, username reservation,
+ * and accurate admin status resolution with zero concurrent write races.
+ */
+export async function initializeAuthenticatedHunter(
+  user: User,
+  preferredUsername?: string
+): Promise<{ profile: HunterProfile; isAdmin: boolean }> {
+  const existingPromise = inFlightSessionInit.get(user.uid);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const promise = (async () => {
+    const resolvedUsername = (preferredUsername?.trim() || deriveUsernameFromFirebaseUser(user)).slice(
+      0,
+      24
+    );
+    const normalized = normalizeUsername(resolvedUsername);
+
+    // 1. Ensure hunter profile exists (transactional create-if-missing)
+    const profile = await ensureHunterProfileExists(user.uid, resolvedUsername);
+
+    // 2. If signing up or signing in as the reserved 'admin' account before bootstrap lock,
+    // atomically reserve 'admin', register /admins/{uid}, and lock /system/adminBootstrap.
+    if (normalized === RESERVED_ADMIN_USERNAME) {
+      const claimed = await isAdminBootstrapClaimed();
+      if (!claimed) {
+        await claimInitialAdminInFirestore(user.uid);
+      }
+    } else {
+      try {
+        await reserveUsername(resolvedUsername, user.uid);
+      } catch {
+        // Non-fatal if username index entry already exists
+      }
+    }
+
+    // 3. Resolve admin status AFTER bootstrap has committed
+    const isAdmin = await resolveIsAdmin(user);
+    return { profile, isAdmin };
+  })().finally(() => {
+    inFlightSessionInit.delete(user.uid);
+  });
+
+  inFlightSessionInit.set(user.uid, promise);
+  return promise;
+}
+
 export async function signUpWithUsernamePassword(username: string, password: string): Promise<User> {
   const userErr = validateUsernameInput(username);
   if (userErr) throw new Error(userErr);
@@ -63,14 +120,7 @@ export async function signUpWithUsernamePassword(username: string, password: str
 
   const syntheticEmail = usernameToSyntheticEmail(username);
   const credential = await createUserWithEmailAndPassword(auth, syntheticEmail, password);
-  const trimmedUsername = username.trim();
-
-  await ensureHunterProfileExists(credential.user.uid, trimmedUsername);
-  try {
-    await reserveUsername(trimmedUsername, credential.user.uid);
-  } catch {
-    // Non-fatal if username index entry already exists for this uid
-  }
+  await initializeAuthenticatedHunter(credential.user, username.trim());
   return credential.user;
 }
 
@@ -82,16 +132,16 @@ export async function signInWithUsernamePassword(username: string, password: str
 
   const syntheticEmail = usernameToSyntheticEmail(username);
   const credential = await signInWithEmailAndPassword(auth, syntheticEmail, password);
-  await ensureHunterProfileExists(credential.user.uid, username.trim());
+  await initializeAuthenticatedHunter(credential.user, username.trim());
   return credential.user;
 }
 
-export async function signInWithGoogleAccount(): Promise<User> {
-  const provider = new GoogleAuthProvider();
-  const credential = await signInWithPopup(auth, provider);
-  const username = deriveUsernameFromFirebaseUser(credential.user);
-  await ensureHunterProfileExists(credential.user.uid, username);
-  return credential.user;
+/**
+ * Sets up the traditional username/password Admin account (`admin`) with the owner's chosen password
+ * and atomically registers it in Firestore's `/admins/{uid}` collection.
+ */
+export async function setupTraditionalAdminAccount(password: string): Promise<User> {
+  return signUpWithUsernamePassword(RESERVED_ADMIN_USERNAME, password);
 }
 
 export async function signOutHunter(): Promise<void> {
@@ -100,9 +150,6 @@ export async function signOutHunter(): Promise<void> {
 
 export async function resolveIsAdmin(user: User | null): Promise<boolean> {
   if (!user) return false;
-  if (user.email === BOOTSTRAPPED_ADMIN_EMAIL && user.emailVerified) {
-    return true;
-  }
   try {
     return await checkIsRegisteredAdmin(user.uid);
   } catch {
@@ -120,13 +167,13 @@ export function formatAuthError(error: unknown): {
   if (code === 'auth/operation-not-allowed') {
     return {
       message:
-        'Username & password sign-in requires enabling the Email/Password provider in Firebase Console (Authentication → Sign-in method → Email/Password). You can also use Sign in with Google immediately.',
+        'Username & password authentication is currently disabled in Firebase Console. Enable Email/Password under Authentication → Sign-in method to create accounts and sign in.',
       needsEmailPasswordSetup: true,
     };
   }
   if (code === 'auth/email-already-in-use') {
     return {
-      message: 'That username is already registered. Try signing in or choose another username.',
+      message: 'That username is already registered. Switch to Sign In or choose another username.',
       needsEmailPasswordSetup: false,
     };
   }
@@ -137,12 +184,6 @@ export function formatAuthError(error: unknown): {
   ) {
     return {
       message: 'Invalid username or password. Check your credentials and try again.',
-      needsEmailPasswordSetup: false,
-    };
-  }
-  if (code === 'auth/popup-closed-by-user') {
-    return {
-      message: 'Google sign-in window was closed before completing.',
       needsEmailPasswordSetup: false,
     };
   }

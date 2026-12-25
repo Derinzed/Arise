@@ -1,16 +1,23 @@
-import React, { useState } from 'react';
-import { Check, X } from 'lucide-react';
-import { DAY_OF_WEEK_LABELS, WEEKLY_FEEDBACK_CONFIG } from '../data/config/progression';
-import type { WeeklyFeedbackOption } from '../types/arise';
+import React, { useMemo, useState } from 'react';
+import { Check, Sparkles, X } from 'lucide-react';
+import {
+  DAY_OF_WEEK_LABELS,
+  FITNESS_GOALS,
+  WEEKLY_FEEDBACK_CONFIG,
+} from '../data/config/progression';
+import { getPhysiquePrescription } from '../lib/workoutGenerator';
+import type { FitnessGoalId, HunterProfile, WeeklyFeedbackOption } from '../types/arise';
 
 interface Props {
   currentMonthNumber: number;
   defaultOffDays: number[];
+  profile: HunterProfile;
   generating: boolean;
   onGenerate: (payload: {
     weeklyFeedback: WeeklyFeedbackOption;
     feedbackNote: string;
     offDays: number[];
+    goals: FitnessGoalId[];
   }) => Promise<void>;
   onClose: () => void;
 }
@@ -25,6 +32,7 @@ const FEEDBACK_CHOICES: WeeklyFeedbackOption[] = [
 export const NextMonthModal: React.FC<Props> = ({
   currentMonthNumber,
   defaultOffDays,
+  profile,
   generating,
   onGenerate,
   onClose,
@@ -32,6 +40,23 @@ export const NextMonthModal: React.FC<Props> = ({
   const [weeklyFeedback, setWeeklyFeedback] = useState<WeeklyFeedbackOption>('just_right');
   const [feedbackNote, setFeedbackNote] = useState('');
   const [offDays, setOffDays] = useState<number[]>(defaultOffDays);
+  const [goals, setGoals] = useState<FitnessGoalId[]>(
+    profile.goals.length > 0 ? profile.goals : ['general_fitness']
+  );
+
+  const physiquePreview = useMemo(() => {
+    if (!goals.includes('physical_appearance')) return null;
+    return getPhysiquePrescription(profile);
+  }, [goals, profile]);
+
+  const toggleGoal = (goalId: FitnessGoalId) => {
+    setGoals((prev) => {
+      if (prev.includes(goalId)) {
+        return prev.length > 1 ? prev.filter((g) => g !== goalId) : prev;
+      }
+      return [...prev, goalId].slice(0, 4);
+    });
+  };
 
   const toggleOffDay = (dayIdx: number) => {
     setOffDays((prev) => {
@@ -48,6 +73,7 @@ export const NextMonthModal: React.FC<Props> = ({
       weeklyFeedback,
       feedbackNote,
       offDays,
+      goals,
     });
     onClose();
   };
@@ -67,8 +93,8 @@ export const NextMonthModal: React.FC<Props> = ({
               Prepare Month {currentMonthNumber + 1}
             </h3>
             <p className="text-sm text-slate-400 mt-1">
-              Tell the System how your recent week of training went and select your off days before
-              generating the next 30-day cycle.
+              Tell the System how your recent week of training went, confirm your goals, and select
+              your off days before generating the next 30-day cycle.
             </p>
           </div>
           <button
@@ -128,11 +154,48 @@ export const NextMonthModal: React.FC<Props> = ({
           />
         </div>
 
+        {/* Training Goals */}
+        <div className="space-y-2.5">
+          <span className="block text-xs font-semibold text-slate-300">
+            2. Training Goals for Month {currentMonthNumber + 1} (select 1–4)
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {FITNESS_GOALS.map((goal) => {
+              const selected = goals.includes(goal.id);
+              return (
+                <button
+                  key={goal.id}
+                  type="button"
+                  onClick={() => toggleGoal(goal.id)}
+                  className={`text-left p-2.5 rounded-xl border transition-colors flex items-center justify-between gap-2 ${
+                    selected
+                      ? 'border-sky-400 bg-sky-500/15'
+                      : 'border-slate-800 bg-slate-950/75 hover:border-slate-700'
+                  }`}
+                >
+                  <span className="text-xs font-semibold text-white">{goal.label}</span>
+                  {selected && <Check className="w-3.5 h-3.5 text-sky-300 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+          {physiquePreview && (
+            <div className="rounded-xl border border-sky-400/30 bg-sky-950/25 p-3 space-y-1 text-xs">
+              <p className="font-mono text-sky-300 inline-flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5" />
+                Physique Protocol · {physiquePreview.label} ({physiquePreview.effectiveRank}-Rank · BMI{' '}
+                {physiquePreview.bmi})
+              </p>
+              <p className="text-slate-300 leading-relaxed">{physiquePreview.focusSummary}</p>
+            </div>
+          )}
+        </div>
+
         {/* Off Days Selection */}
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-300">
-              2. Pick Off Days for Month {currentMonthNumber + 1} (up to 4/week)
+              3. Pick Off Days for Month {currentMonthNumber + 1} (up to 4/week)
             </span>
             <span className="text-xs font-mono text-sky-300">{offDays.length} off days</span>
           </div>

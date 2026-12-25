@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Pause briefly at the bottom without rounding your lower spine.',
     'Drive up forcefully through mid-foot and squeeze glutes at the top.',
   ],
-  goalTags: ['build_strength', 'gain_muscle', 'general_fitness'],
+  goalTags: ['build_strength', 'gain_muscle', 'physical_appearance', 'general_fitness'],
   videoGuide: {
     youtubeId: 'MeIiIdhvXT4',
     title: 'How To Do A Dumbbell Goblet Squat',

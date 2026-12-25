@@ -10,7 +10,10 @@ import {
 } from 'lucide-react';
 import { AdminConsoleView } from './components/AdminConsoleView';
 import { AuthScreen } from './components/AuthScreen';
-import { AvatarGearView } from './components/AvatarGearView';
+import {
+  AvatarGearView,
+  type ProfileSettingsUpdatePayload,
+} from './components/AvatarGearView';
 import { DailyQuestView } from './components/DailyQuestView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExerciseLibraryView } from './components/ExerciseLibraryView';
@@ -21,18 +24,17 @@ import { OnboardingFlow } from './components/OnboardingFlow';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ScheduleView } from './components/ScheduleView';
 import {
-  deriveUsernameFromFirebaseUser,
-  resolveIsAdmin,
+  initializeAuthenticatedHunter,
   signOutHunter,
 } from './firebase/authService';
 import { auth } from './firebase/config';
 import {
   completeMonthlyPlan,
   createMonthlyPlanDoc,
-  ensureHunterProfileExists,
   getMonthlyPlan,
   updateHunterProfileFields,
   updateMonthlyPlanDays,
+  updateMonthlyPlanSchedule,
 } from './firebase/hunterRepository';
 import { addDaysToDateKey, getTodayDateKey } from './lib/dateUtils';
 import {
@@ -69,6 +71,8 @@ function AriseAppShell() {
   const [profile, setProfile] = useState<HunterProfile | null>(null);
   const [plan, setPlan] = useState<MonthlyPlan | null>(null);
   const [loadingData, setLoadingData] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [busy, setBusy] = useState(false);
 
   const [activeView, setActiveView] = useState<ActiveView>('quests');
@@ -106,12 +110,10 @@ function AriseAppShell() {
 
     const loadSession = async () => {
       setLoadingData(true);
+      setSessionError(null);
       try {
-        const username = deriveUsernameFromFirebaseUser(firebaseUser);
-        const [loadedProfile, adminFlag] = await Promise.all([
-          ensureHunterProfileExists(firebaseUser.uid, username),
-          resolveIsAdmin(firebaseUser),
-        ]);
+        const { profile: loadedProfile, isAdmin: adminFlag } =
+          await initializeAuthenticatedHunter(firebaseUser);
 
         if (cancelled) return;
         setIsAdmin(adminFlag);
@@ -150,6 +152,12 @@ function AriseAppShell() {
 
         setProfile(loadedProfile);
         setPlan(loadedPlan);
+      } catch (err) {
+        if (!cancelled) {
+          setSessionError(
+            err instanceof Error ? err.message : 'Unable to load your hunter profile from Firestore.'
+          );
+        }
       } finally {
         if (!cancelled) setLoadingData(false);
       }
@@ -159,7 +167,7 @@ function AriseAppShell() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, firebaseUser, todayDateKey]);
+  }, [authReady, firebaseUser, todayDateKey, reloadNonce]);
 
   const handleCompleteOnboarding = async (data: {
     gender: Gender;
@@ -188,7 +196,10 @@ function AriseAppShell() {
         weeklyFeedback: 'initial',
       });
 
-      await createMonthlyPlanDoc(month1);
+      const createdNewPlan = await createMonthlyPlanDoc(month1);
+      if (!createdNewPlan && !profile.onboardingComplete) {
+        await updateMonthlyPlanSchedule(profile.uid, month1.id, month1.days, month1.offDays);
+      }
       await updateHunterProfileFields(profile.uid, {
         onboardingComplete: true,
         gender: data.gender,
@@ -398,10 +409,93 @@ function AriseAppShell() {
     }
   };
 
+  const handleSaveProfileSettings = async (payload: ProfileSettingsUpdatePayload) => {
+    if (!profile) return;
+    setBusy(true);
+    try {
+      const updatedProfile: HunterProfile = {
+        ...profile,
+        unitSystem: payload.unitSystem,
+        gender: payload.gender,
+        age: payload.age,
+        weightKg: payload.weightKg,
+        heightCm: payload.heightCm,
+        fitnessLevel: payload.fitnessLevel,
+        goals: payload.goals,
+        offDays: payload.offDays,
+      };
+
+      const profileUpdates = {
+        unitSystem: payload.unitSystem,
+        gender: payload.gender,
+        age: payload.age,
+        weightKg: payload.weightKg,
+        heightCm: payload.heightCm,
+        fitnessLevel: payload.fitnessLevel,
+        goals: payload.goals,
+        offDays: payload.offDays,
+      };
+
+      let nextPlan = plan;
+      if (payload.recalibrateUpcoming && plan && plan.status !== 'completed') {
+        const refreshed = generateMonthlyPlan({
+          profile: updatedProfile,
+          startDate: plan.startDate,
+          offDays: payload.offDays,
+          monthNumber: plan.monthNumber,
+          previousIntensityMultiplier: plan.intensityMultiplier,
+          weeklyFeedback: 'challenging', // holds current multiplier cleanly
+          daysCount: plan.days.length,
+        });
+
+        const mergedDays = plan.days.map((day, idx) => {
+          const freshDay = refreshed.days[idx];
+          const hasAnyProgress = day.exercises.some((ex) => ex.completed > 0);
+          const isLockedDay =
+            !freshDay ||
+            day.date < todayDateKey ||
+            day.status === 'completed' ||
+            day.status === 'missed' ||
+            day.customized ||
+            hasAnyProgress;
+          if (isLockedDay) {
+            return day;
+          }
+          return {
+            ...day,
+            isOffDay: freshDay.isOffDay,
+            status: freshDay.status,
+            focusTitle: freshDay.focusTitle,
+            exercises: freshDay.exercises,
+          };
+        });
+
+        await Promise.all([
+          updateHunterProfileFields(profile.uid, profileUpdates),
+          updateMonthlyPlanSchedule(profile.uid, plan.id, mergedDays, refreshed.offDays),
+        ]);
+        nextPlan = { ...plan, days: mergedDays, offDays: refreshed.offDays };
+      } else {
+        await updateHunterProfileFields(profile.uid, profileUpdates);
+      }
+
+      setProfile(updatedProfile);
+      setPlan(nextPlan);
+      showToast(
+        payload.recalibrateUpcoming && plan && plan.status !== 'completed'
+          ? 'Profile settings saved & upcoming daily quests recalibrated.'
+          : 'Profile settings saved.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleGenerateNextMonth = async (payload: {
     weeklyFeedback: WeeklyFeedbackOption;
     feedbackNote: string;
     offDays: number[];
+    goals: FitnessGoalId[];
   }) => {
     if (!profile) return;
     setBusy(true);
@@ -417,8 +511,14 @@ function AriseAppShell() {
         );
       }
 
+      const nextProfileForGen: HunterProfile = {
+        ...profile,
+        goals: payload.goals,
+        offDays: payload.offDays,
+      };
+
       const nextPlan = generateMonthlyPlan({
-        profile,
+        profile: nextProfileForGen,
         startDate: todayDateKey,
         offDays: payload.offDays,
         monthNumber: nextMonthNum,
@@ -429,6 +529,7 @@ function AriseAppShell() {
 
       await createMonthlyPlanDoc(nextPlan);
       await updateHunterProfileFields(profile.uid, {
+        goals: payload.goals,
         offDays: payload.offDays,
         activePlanId: nextPlan.id,
         lastEvaluatedDate: todayDateKey,
@@ -437,6 +538,7 @@ function AriseAppShell() {
       setPlan(nextPlan);
       setProfile({
         ...profile,
+        goals: payload.goals,
         offDays: payload.offDays,
         activePlanId: nextPlan.id,
         lastEvaluatedDate: todayDateKey,
@@ -558,6 +660,35 @@ function AriseAppShell() {
     );
   }
 
+  if (firebaseUser && sessionError && !profile) {
+    return (
+      <div className="min-h-screen bg-[#060B18] text-slate-100 flex items-center justify-center p-6">
+        <div className="system-window system-corner max-w-md w-full rounded-xl p-6 space-y-4">
+          <h2 className="font-display text-lg font-bold text-rose-300">
+            Unable to Synchronize Hunter Profile
+          </h2>
+          <p className="text-xs text-slate-300 break-words leading-relaxed">{sessionError}</p>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="min-h-[42px] px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOutHunter()}
+              className="min-h-[42px] px-4 py-2 rounded-lg border border-slate-700 text-slate-300 hover:text-white text-xs font-medium"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!firebaseUser || !profile) {
     return (
       <>
@@ -662,7 +793,12 @@ function AriseAppShell() {
         )}
 
         {activeView === 'hunter' && (
-          <AvatarGearView profile={profile} saving={busy} onSaveAvatar={handleSaveAvatar} />
+          <AvatarGearView
+            profile={profile}
+            saving={busy}
+            onSaveAvatar={handleSaveAvatar}
+            onSaveProfileSettings={handleSaveProfileSettings}
+          />
         )}
 
         {activeView === 'admin' && isAdmin && (
@@ -727,6 +863,7 @@ function AriseAppShell() {
         <NextMonthModal
           currentMonthNumber={plan?.monthNumber ?? 1}
           defaultOffDays={profile.offDays}
+          profile={profile}
           generating={busy}
           onGenerate={handleGenerateNextMonth}
           onClose={() => setShowNextMonthModal(false)}

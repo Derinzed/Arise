@@ -56,6 +56,31 @@
       },
       "required": ["uid", "username", "role", "grantedBy", "createdAt"]
     },
+    "AdminBootstrap": {
+      "title": "AdminBootstrap",
+      "description": "One-time immutable lock document recording that the traditional admin account has been claimed and registered in Firestore.",
+      "type": "object",
+      "properties": {
+        "claimed": {
+          "type": "boolean"
+        },
+        "adminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "adminUsername": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["claimed", "adminUid", "adminUsername", "createdAt"]
+    },
     "HunterProfile": {
       "title": "HunterProfile",
       "description": "Persistent RPG fitness profile for an Arise hunter including physical stats, goals, XP, level, avatar customization, gear unlocks, level-up rewards, achievements, and active special quest.",
@@ -278,6 +303,10 @@
     }
   },
   "firestore": {
+    "/system/adminBootstrap": {
+      "schema": { "$ref": "#/entities/AdminBootstrap" },
+      "description": "One-time immutable sentinel locking traditional admin account registration after initial claim."
+    },
     "/usernames/{usernameLower}": {
       "schema": { "$ref": "#/entities/UsernameRecord" },
       "description": "Unique lowercase username reservation documents mapping usernames to Firebase Auth UIDs."

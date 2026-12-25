@@ -16,6 +16,7 @@ import { GEAR_BY_ID } from '../data/config/gear';
 import { getRankForLevel, xpRequiredForLevel } from '../data/config/progression';
 import { EXERCISE_BY_ID } from '../data/exercises';
 import { formatReadableDate } from '../lib/dateUtils';
+import { getPhysiquePrescription } from '../lib/workoutGenerator';
 import type {
   DailyQuestDay,
   DailyQuestExercise,
@@ -58,6 +59,10 @@ export const DailyQuestView: React.FC<Props> = ({
   const rank = getRankForLevel(profile.level);
   const xpNeeded = xpRequiredForLevel(profile.level);
   const xpPct = Math.min(100, Math.round((profile.xp / xpNeeded) * 100));
+  const activePhysique = useMemo(
+    () => (profile.goals.includes('physical_appearance') ? getPhysiquePrescription(profile) : null),
+    [profile]
+  );
 
   const todayDay: DailyQuestDay | undefined = useMemo(() => {
     if (!plan) return undefined;
@@ -485,6 +490,25 @@ export const DailyQuestView: React.FC<Props> = ({
               <p className="text-[11px] text-slate-400">Badges</p>
             </div>
           </div>
+
+          {/* Active Physical Appearance Calibration Readout */}
+          {activePhysique && (
+            <div className="pt-3 border-t border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-mono font-semibold text-sky-300 inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Physique Focus
+                </span>
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  {activePhysique.effectiveRank}-Rank · BMI {activePhysique.bmi}
+                </span>
+              </div>
+              <p className="text-xs font-semibold text-white">{activePhysique.label}</p>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                {activePhysique.focusSummary}
+              </p>
+            </div>
+          )}
         </aside>
       </div>
 

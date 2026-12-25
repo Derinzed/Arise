@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Switch legs smoothly on the balls of your feet without bouncing your hips high.',
     'Maintain brisk, rhythmic breathing throughout the set.',
   ],
-  goalTags: ['lose_weight', 'build_endurance', 'general_fitness'],
+  goalTags: ['lose_weight', 'physical_appearance', 'build_endurance', 'general_fitness'],
   videoGuide: {
     youtubeId: 'nmwgirgXLYM',
     title: 'How To Do Mountain Climbers',

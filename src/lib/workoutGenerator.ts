@@ -1,6 +1,10 @@
 import {
   FITNESS_GOALS,
   FITNESS_LEVEL_CONFIG,
+  FITNESS_LEVEL_TO_RANK,
+  getRankForLevel,
+  PHYSIQUE_STRATEGY_TABLE,
+  RANK_ORDER,
   WEEKLY_FEEDBACK_CONFIG,
 } from '../data/config/progression';
 import { EXERCISE_BY_ID, EXERCISE_LIBRARY } from '../data/exercises';
@@ -10,7 +14,11 @@ import type {
   ExerciseDefinition,
   FitnessGoalId,
   HunterProfile,
+  HunterRank,
   MonthlyPlan,
+  PhysiqueFrameTier,
+  PhysiquePrescription,
+  PhysiqueRankBand,
   WeeklyFeedbackOption,
 } from '../types/arise';
 import { addDaysToDateKey, getDayOfWeekFromDateKey } from './dateUtils';
@@ -36,6 +44,95 @@ const FOCUS_ROTATION = [
   { title: 'Full Body Gate Circuit', tags: ['Full Body', 'Core', 'Chest', 'Quadriceps'], includeCardio: true },
 ] as const;
 
+const PHYSIQUE_FOCUS_ROTATION: Record<
+  PhysiqueFrameTier,
+  ReadonlyArray<{ title: string; tags: readonly string[] }>
+> = {
+  lean_build: [
+    { title: 'Upper Width & Chest Build', tags: ['Shoulders', 'Chest', 'Triceps'] },
+    { title: 'Lower Mass & Core Stability', tags: ['Quadriceps', 'Glutes', 'Core'] },
+    { title: 'Back Thickness & Arms', tags: ['Lats', 'Back', 'Mid Back', 'Biceps'] },
+    { title: 'Full-Body Hypertrophy Surge', tags: ['Shoulders', 'Chest', 'Quadriceps', 'Lats'] },
+  ],
+  athletic_sculpt: [
+    { title: 'Shoulders, Chest & V-Taper', tags: ['Shoulders', 'Chest', 'Triceps'] },
+    { title: 'Legs, Glutes & Core Sculpt', tags: ['Quadriceps', 'Glutes', 'Core', 'Abdominals'] },
+    { title: 'Back Width & Arm Definition', tags: ['Lats', 'Back', 'Mid Back', 'Triceps'] },
+    { title: 'Athletic Physique Circuit', tags: ['Core', 'Full Body', 'Shoulders', 'Quadriceps'] },
+  ],
+  lean_cut: [
+    { title: 'Upper Tone & Fat-Burn Push', tags: ['Chest', 'Shoulders', 'Core'] },
+    { title: 'Lower Burn & Core Brace', tags: ['Quadriceps', 'Glutes', 'Core'] },
+    { title: 'Posture Back & Conditioning', tags: ['Back', 'Lats', 'Mid Back', 'Core'] },
+    { title: 'Full-Body Lean-Down Circuit', tags: ['Full Body', 'Core', 'Cardio', 'Quadriceps'] },
+  ],
+};
+
+const RANK_MAX_DIFFICULTY: Record<HunterRank, number> = {
+  E: 2,
+  D: 3,
+  C: 3,
+  B: 5,
+  A: 5,
+  S: 5,
+};
+
+export function computeBmi(weightKg: number, heightCm: number): number {
+  const heightM = Math.max(1.2, heightCm / 100);
+  return Number((weightKg / (heightM * heightM)).toFixed(1));
+}
+
+export function resolveEffectiveHunterRank(
+  profile: Pick<HunterProfile, 'level' | 'fitnessLevel'>
+): HunterRank {
+  const levelRank = getRankForLevel(profile.level).rank;
+  const startingRank = FITNESS_LEVEL_TO_RANK[profile.fitnessLevel] ?? 'E';
+  return RANK_ORDER[levelRank] >= RANK_ORDER[startingRank] ? levelRank : startingRank;
+}
+
+/**
+ * Computes a personalized physical appearance prescription from weight, height (BMI),
+ * and the hunter's current rank (level + starting fitness rank).
+ */
+export function getPhysiquePrescription(
+  profile: Pick<HunterProfile, 'weightKg' | 'heightCm' | 'level' | 'fitnessLevel'>
+): PhysiquePrescription {
+  const bmi = computeBmi(profile.weightKg, profile.heightCm);
+  const frameTier: PhysiqueFrameTier =
+    bmi < 20.5 ? 'lean_build' : bmi < 26.5 ? 'athletic_sculpt' : 'lean_cut';
+
+  const effectiveRank = resolveEffectiveHunterRank(profile);
+  const rankBand: PhysiqueRankBand =
+    effectiveRank === 'E' || effectiveRank === 'D'
+      ? 'foundation'
+      : effectiveRank === 'C'
+        ? 'intermediate'
+        : 'elite';
+
+  const rule = PHYSIQUE_STRATEGY_TABLE[frameTier][rankBand];
+
+  // Extra joint-impact protection for higher BMI frames before elite ranks
+  const priorityCardioIds =
+    bmi >= 31 && rankBand !== 'elite'
+      ? ['brisk-walking']
+      : [...rule.priorityCardioIds];
+
+  return {
+    frameTier,
+    rankBand,
+    effectiveRank,
+    bmi,
+    label: rule.label,
+    focusSummary: rule.focusSummary,
+    priorityBodyweightIds: [...rule.priorityBodyweightIds],
+    priorityWeightIds: [...rule.priorityWeightIds],
+    priorityCardioIds,
+    includeWeightEveryDay: rule.includeWeightEveryDay,
+    repMultiplier: rule.repMultiplier,
+    cardioMultiplier: rule.cardioMultiplier,
+  };
+}
+
 export function computeBiometricScalingFactor(profile: MonthlyPlanGenerationInput['profile']): number {
   const levelCfg = FITNESS_LEVEL_CONFIG[profile.fitnessLevel] ?? FITNESS_LEVEL_CONFIG.beginner;
   let factor = levelCfg.baseMultiplier;
@@ -50,8 +147,7 @@ export function computeBiometricScalingFactor(profile: MonthlyPlanGenerationInpu
   }
 
   // BMI-informed joint load protection for bodyweight & running volume
-  const heightM = Math.max(1.2, profile.heightCm / 100);
-  const bmi = profile.weightKg / (heightM * heightM);
+  const bmi = computeBmi(profile.weightKg, profile.heightCm);
   if (bmi >= 32) {
     factor *= 0.84;
   } else if (bmi >= 28) {
@@ -66,7 +162,10 @@ export function computeBiometricScalingFactor(profile: MonthlyPlanGenerationInpu
   return Math.max(0.55, Math.min(2.0, Number(factor.toFixed(3))));
 }
 
-export function computeGoalMultipliers(goals: FitnessGoalId[]): {
+export function computeGoalMultipliers(
+  goals: FitnessGoalId[],
+  profile?: Pick<HunterProfile, 'weightKg' | 'heightCm' | 'level' | 'fitnessLevel'>
+): {
   repMultiplier: number;
   cardioMultiplier: number;
 } {
@@ -74,10 +173,24 @@ export function computeGoalMultipliers(goals: FitnessGoalId[]): {
   if (matched.length === 0) {
     return { repMultiplier: 1.0, cardioMultiplier: 1.0 };
   }
+  const physique =
+    profile && goals.includes('physical_appearance')
+      ? getPhysiquePrescription(profile)
+      : null;
+
   const repMultiplier =
-    matched.reduce((sum, g) => sum + g.repMultiplier, 0) / matched.length;
+    matched.reduce(
+      (sum, g) =>
+        sum + (g.id === 'physical_appearance' && physique ? physique.repMultiplier : g.repMultiplier),
+      0
+    ) / matched.length;
   const cardioMultiplier =
-    matched.reduce((sum, g) => sum + g.cardioMultiplier, 0) / matched.length;
+    matched.reduce(
+      (sum, g) =>
+        sum +
+        (g.id === 'physical_appearance' && physique ? physique.cardioMultiplier : g.cardioMultiplier),
+      0
+    ) / matched.length;
   return {
     repMultiplier: Number(repMultiplier.toFixed(2)),
     cardioMultiplier: Number(cardioMultiplier.toFixed(2)),
@@ -90,7 +203,7 @@ export function calculateExerciseTarget(
   intensityMultiplier: number
 ): number {
   const bioFactor = computeBiometricScalingFactor(profile);
-  const { repMultiplier, cardioMultiplier } = computeGoalMultipliers(profile.goals);
+  const { repMultiplier, cardioMultiplier } = computeGoalMultipliers(profile.goals, profile);
   const categoryMult = exercise.category === 'cardio' ? cardioMultiplier : repMultiplier;
   const levelGrowth = (Math.max(1, profile.level) - 1) * exercise.scalingPerLevel;
 
@@ -109,8 +222,18 @@ export function calculateExerciseTarget(
 function pickCardioExercise(
   maxDifficulty: number,
   goals: FitnessGoalId[],
-  dayIndex: number
+  dayIndex: number,
+  physique?: PhysiquePrescription | null
 ): ExerciseDefinition {
+  if (physique && physique.priorityCardioIds.length > 0) {
+    const physiqueCardios = physique.priorityCardioIds
+      .map((id) => EXERCISE_BY_ID[id])
+      .filter((ex): ex is ExerciseDefinition => Boolean(ex && ex.category === 'cardio'));
+    if (physiqueCardios.length > 0) {
+      return physiqueCardios[dayIndex % physiqueCardios.length];
+    }
+  }
+
   const cardios = EXERCISE_LIBRARY.filter(
     (ex) => ex.category === 'cardio' && ex.difficulty <= Math.max(2, maxDifficulty)
   );
@@ -131,11 +254,28 @@ function selectDayExercises(
   intensityMultiplier: number
 ): { focusTitle: string; exercises: DailyQuestExercise[] } {
   const levelCfg = FITNESS_LEVEL_CONFIG[profile.fitnessLevel] ?? FITNESS_LEVEL_CONFIG.beginner;
-  const effectiveMaxDiff = Math.min(5, levelCfg.maxDifficulty + Math.floor((profile.level - 1) / 5));
-  const focus = FOCUS_ROTATION[trainingDayIndex % FOCUS_ROTATION.length];
+  const effectiveRank = resolveEffectiveHunterRank(profile);
+  const effectiveMaxDiff = Math.min(
+    5,
+    Math.max(
+      levelCfg.maxDifficulty + Math.floor((profile.level - 1) / 5),
+      RANK_MAX_DIFFICULTY[effectiveRank]
+    )
+  );
+
+  const hasPhysiqueGoal = profile.goals.includes('physical_appearance');
+  const physique = hasPhysiqueGoal ? getPhysiquePrescription(profile) : null;
+
+  const focus = physique
+    ? PHYSIQUE_FOCUS_ROTATION[physique.frameTier][
+        trainingDayIndex % PHYSIQUE_FOCUS_ROTATION[physique.frameTier].length
+      ]
+    : FOCUS_ROTATION[trainingDayIndex % FOCUS_ROTATION.length];
 
   const wantsWeights =
-    profile.goals.includes('build_strength') || profile.goals.includes('gain_muscle');
+    profile.goals.includes('build_strength') ||
+    profile.goals.includes('gain_muscle') ||
+    Boolean(physique?.includeWeightEveryDay);
 
   const bodyweightPool = EXERCISE_LIBRARY.filter(
     (ex) => ex.category === 'bodyweight' && ex.difficulty <= effectiveMaxDiff
@@ -144,10 +284,16 @@ function selectDayExercises(
     (ex) => ex.category === 'weights' && ex.difficulty <= Math.max(3, effectiveMaxDiff)
   );
 
-  // Score bodyweight exercises by focus muscle match + goal tag match
+  // Score bodyweight exercises by physique priority (when selected), focus muscle match, and goal tag match
   const scoredBodyweight = [...bodyweightPool].sort((a, b) => {
     const score = (ex: ExerciseDefinition) => {
       let s = 0;
+      if (physique) {
+        const priIdx = physique.priorityBodyweightIds.indexOf(ex.id);
+        if (priIdx !== -1) {
+          s += Math.max(3, 11 - priIdx);
+        }
+      }
       if (ex.muscleGroups.some((m) => (focus.tags as readonly string[]).some((t) => m.includes(t)))) {
         s += 4;
       }
@@ -175,14 +321,20 @@ function selectDayExercises(
     addUnique(scoredBodyweight[(i + offset) % scoredBodyweight.length]);
   }
 
-  // Optionally include 1 weighted exercise for strength/muscle days or every other training day
+  // Include 1 weighted exercise for strength/muscle/physique days or every other training day
   if (weightPool.length > 0 && (wantsWeights || trainingDayIndex % 2 === 0)) {
-    const weightedPick = weightPool[trainingDayIndex % weightPool.length];
+    const physiqueWeights = physique
+      ? physique.priorityWeightIds
+          .map((id) => EXERCISE_BY_ID[id])
+          .filter((ex): ex is ExerciseDefinition => Boolean(ex && weightPool.some((w) => w.id === ex.id)))
+      : [];
+    const activeWeightPool = physiqueWeights.length > 0 ? physiqueWeights : weightPool;
+    const weightedPick = activeWeightPool[trainingDayIndex % activeWeightPool.length];
     addUnique(weightedPick);
   }
 
-  // Always include 1 walking/jogging/running cardio movement
-  addUnique(pickCardioExercise(effectiveMaxDiff, profile.goals, trainingDayIndex));
+  // Always include 1 walking/jogging/running cardio movement tailored to frame & rank
+  addUnique(pickCardioExercise(effectiveMaxDiff, profile.goals, trainingDayIndex, physique));
 
   // Ensure at least 1 exercise even if library were tiny
   if (chosen.length === 0 && EXERCISE_LIBRARY.length > 0) {

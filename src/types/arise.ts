@@ -8,6 +8,7 @@ export type FitnessGoalId =
   | 'lose_weight'
   | 'build_endurance'
   | 'gain_muscle'
+  | 'physical_appearance'
   | 'improve_mobility'
   | 'general_fitness';
 
@@ -19,6 +20,24 @@ export type WeeklyFeedbackOption =
   | 'too_tough';
 
 export type HunterRank = 'E' | 'D' | 'C' | 'B' | 'A' | 'S';
+
+export type PhysiqueFrameTier = 'lean_build' | 'athletic_sculpt' | 'lean_cut';
+export type PhysiqueRankBand = 'foundation' | 'intermediate' | 'elite';
+
+export interface PhysiquePrescription {
+  frameTier: PhysiqueFrameTier;
+  rankBand: PhysiqueRankBand;
+  effectiveRank: HunterRank;
+  bmi: number;
+  label: string;
+  focusSummary: string;
+  priorityBodyweightIds: string[];
+  priorityWeightIds: string[];
+  priorityCardioIds: string[];
+  includeWeightEveryDay: boolean;
+  repMultiplier: number;
+  cardioMultiplier: number;
+}
 
 export interface ExerciseVideoGuide {
   youtubeId: string;

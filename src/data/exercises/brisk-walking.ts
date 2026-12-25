@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Roll smoothly from heel to mid-foot and push off actively through your toes.',
     'Track distance outdoors or on a treadmill.',
   ],
-  goalTags: ['lose_weight', 'improve_mobility', 'general_fitness', 'build_endurance'],
+  goalTags: ['lose_weight', 'physical_appearance', 'improve_mobility', 'general_fitness', 'build_endurance'],
   videoGuide: {
     youtubeId: 'njeZ29umqVE',
     title: 'Proper Brisk Walking Technique',

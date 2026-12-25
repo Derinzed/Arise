@@ -1,25 +1,80 @@
-import React, { useState } from 'react';
-import { Award, Check, Lock, ShieldAlert } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Award, Check, Lock, ShieldAlert, Sparkles } from 'lucide-react';
 import { ACHIEVEMENTS_CATALOG } from '../data/config/achievements';
 import { GEAR_CATALOG } from '../data/config/gear';
-import { getRankForLevel } from '../data/config/progression';
-import type { AvatarConfig, GearSlot, HunterProfile } from '../types/arise';
+import {
+  DAY_OF_WEEK_LABELS,
+  FITNESS_GOALS,
+  FITNESS_LEVEL_CONFIG,
+  getRankForLevel,
+} from '../data/config/progression';
+import { EXERCISE_BY_ID } from '../data/exercises';
+import { getPhysiquePrescription } from '../lib/workoutGenerator';
+import type {
+  AvatarConfig,
+  FitnessGoalId,
+  FitnessLevel,
+  GearSlot,
+  Gender,
+  HunterProfile,
+  UnitSystem,
+} from '../types/arise';
 import { HunterAvatar } from './HunterAvatar';
+
+export interface ProfileSettingsUpdatePayload {
+  unitSystem: UnitSystem;
+  gender: Gender;
+  age: number;
+  weightKg: number;
+  heightCm: number;
+  fitnessLevel: FitnessLevel;
+  goals: FitnessGoalId[];
+  offDays: number[];
+  recalibrateUpcoming: boolean;
+}
 
 interface Props {
   profile: HunterProfile;
   saving: boolean;
   onSaveAvatar: (avatar: AvatarConfig) => Promise<void>;
+  onSaveProfileSettings: (payload: ProfileSettingsUpdatePayload) => Promise<void>;
 }
 
 const HAIR_COLORS = ['#0F172A', '#1E293B', '#3B2F2F', '#7C2D12', '#CBD5E1', '#38BDF8'];
 const GLOW_COLORS = ['#38BDF8', '#22D3EE', '#60A5FA', '#818CF8', '#A855F7', '#F43F5E'];
 
-export const AvatarGearView: React.FC<Props> = ({ profile, saving, onSaveAvatar }) => {
+export const AvatarGearView: React.FC<Props> = ({
+  profile,
+  saving,
+  onSaveAvatar,
+  onSaveProfileSettings,
+}) => {
   const [draft, setDraft] = useState<AvatarConfig>({ ...profile.avatar });
-  const [activeTab, setActiveTab] = useState<'appearance' | 'gear' | 'achievements'>('gear');
+  const [activeTab, setActiveTab] = useState<'gear' | 'appearance' | 'settings' | 'achievements'>('gear');
   const [slotFilter, setSlotFilter] = useState<GearSlot | 'all'>('all');
   const [savedBanner, setSavedBanner] = useState(false);
+
+  // Full editable profile settings draft (matches all onboarding settings)
+  const [unitSystem, setUnitSystem] = useState<UnitSystem>(profile.unitSystem || 'imperial');
+  const [gender, setGender] = useState<Gender>(profile.gender || 'prefer-not-to-say');
+  const [age, setAge] = useState<number>(profile.age || 24);
+  const [weightInput, setWeightInput] = useState<number>(
+    profile.unitSystem === 'metric'
+      ? Math.round(profile.weightKg)
+      : Math.round(profile.weightKg * 2.20462)
+  );
+  const initialTotalInches = Math.round((profile.heightCm || 175) / 2.54);
+  const [heightCm, setHeightCm] = useState<number>(Math.round(profile.heightCm || 175));
+  const [heightFeet, setHeightFeet] = useState<number>(Math.floor(initialTotalInches / 12));
+  const [heightInches, setHeightInches] = useState<number>(initialTotalInches % 12);
+  const [fitnessLevel, setFitnessLevel] = useState<FitnessLevel>(profile.fitnessLevel || 'beginner');
+  const [goalDraft, setGoalDraft] = useState<FitnessGoalId[]>(
+    profile.goals.length > 0 ? profile.goals : ['general_fitness']
+  );
+  const [offDaysDraft, setOffDaysDraft] = useState<number[]>(profile.offDays);
+  const [recalibrateUpcoming, setRecalibrateUpcoming] = useState(true);
+  const [settingsSavedBanner, setSettingsSavedBanner] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   const unlockedSet = new Set(profile.unlockedGearIds);
   const revokedSet = new Set(profile.revokedGearIds);
@@ -28,9 +83,105 @@ export const AvatarGearView: React.FC<Props> = ({ profile, saving, onSaveAvatar 
 
   const hasChanges = JSON.stringify(draft) !== JSON.stringify(profile.avatar);
 
+  const computedDraftWeightKg =
+    unitSystem === 'metric' ? weightInput : Number((weightInput / 2.20462).toFixed(1));
+  const computedDraftHeightCm =
+    unitSystem === 'metric'
+      ? heightCm
+      : Math.round((heightFeet * 12 + heightInches) * 2.54);
+
+  const physiquePreview = useMemo(() => {
+    if (!goalDraft.includes('physical_appearance')) return null;
+    if (!Number.isFinite(computedDraftWeightKg) || !Number.isFinite(computedDraftHeightCm)) return null;
+    if (computedDraftWeightKg < 25 || computedDraftHeightCm < 100) return null;
+    return getPhysiquePrescription({
+      weightKg: computedDraftWeightKg,
+      heightCm: computedDraftHeightCm,
+      level: profile.level,
+      fitnessLevel,
+    });
+  }, [goalDraft, computedDraftWeightKg, computedDraftHeightCm, profile.level, fitnessLevel]);
+
+  const handleUnitToggle = (next: UnitSystem) => {
+    if (next === unitSystem) return;
+    setSettingsSavedBanner(false);
+    setSaveError('');
+    if (next === 'metric') {
+      setWeightInput(Math.round(weightInput / 2.20462));
+      setHeightCm(Math.round((heightFeet * 12 + heightInches) * 2.54));
+    } else {
+      setWeightInput(Math.round(weightInput * 2.20462));
+      const totalIn = Math.round(heightCm / 2.54);
+      setHeightFeet(Math.floor(totalIn / 12));
+      setHeightInches(totalIn % 12);
+    }
+    setUnitSystem(next);
+  };
+
+  const toggleGoal = (goalId: FitnessGoalId) => {
+    setSettingsSavedBanner(false);
+    setSaveError('');
+    setGoalDraft((prev) => {
+      if (prev.includes(goalId)) {
+        return prev.length > 1 ? prev.filter((g) => g !== goalId) : prev;
+      }
+      return [...prev, goalId].slice(0, 4);
+    });
+  };
+
+  const toggleOffDay = (dayIdx: number) => {
+    setSettingsSavedBanner(false);
+    setSaveError('');
+    setOffDaysDraft((prev) => {
+      if (prev.includes(dayIdx)) {
+        return prev.filter((d) => d !== dayIdx);
+      }
+      if (prev.length >= 4) {
+        return prev;
+      }
+      return [...prev, dayIdx].sort((a, b) => a - b);
+    });
+  };
+
+  const handleSaveSettings = async () => {
+    setSaveError('');
+    setSettingsSavedBanner(false);
+
+    if (!Number.isFinite(age) || age < 13 || age > 100) {
+      setSaveError('Please enter an age between 13 and 100.');
+      return;
+    }
+    if (!Number.isFinite(computedDraftWeightKg) || computedDraftWeightKg < 25 || computedDraftWeightKg > 350) {
+      setSaveError('Please enter a valid weight (55–770 lbs / 25–350 kg).');
+      return;
+    }
+    if (!Number.isFinite(computedDraftHeightCm) || computedDraftHeightCm < 100 || computedDraftHeightCm > 250) {
+      setSaveError('Please enter a valid height (3\'4"–8\'2" / 100–250 cm).');
+      return;
+    }
+
+    try {
+      await onSaveProfileSettings({
+        unitSystem,
+        gender,
+        age: Math.round(age),
+        weightKg: computedDraftWeightKg,
+        heightCm: computedDraftHeightCm,
+        fitnessLevel,
+        goals: goalDraft,
+        offDays: offDaysDraft,
+        recalibrateUpcoming,
+      });
+      setSettingsSavedBanner(true);
+    } catch {
+      setSaveError('Unable to save profile settings right now. Please try again.');
+    }
+  };
+
   const handleEquip = (gearId: string, slot: GearSlot, name: string) => {
     if (!unlockedSet.has(gearId)) return;
     setSavedBanner(false);
+    setSaveError('');
     setDraft((prev) => {
       if (slot === 'armor') return { ...prev, armorId: gearId };
       if (slot === 'weapon') return { ...prev, weaponId: gearId };
@@ -40,8 +191,13 @@ export const AvatarGearView: React.FC<Props> = ({ profile, saving, onSaveAvatar 
   };
 
   const handleSave = async () => {
-    await onSaveAvatar(draft);
-    setSavedBanner(true);
+    setSaveError('');
+    try {
+      await onSaveAvatar(draft);
+      setSavedBanner(true);
+    } catch {
+      setSaveError('Unable to save avatar right now. Please try again.');
+    }
   };
 
   const filteredGear =
@@ -76,26 +232,33 @@ export const AvatarGearView: React.FC<Props> = ({ profile, saving, onSaveAvatar 
           {savedBanner && (
             <p className="text-xs text-emerald-300">Avatar configuration synced to Firestore.</p>
           )}
+          {saveError && activeTab !== 'settings' && (
+            <p className="text-xs text-rose-300">{saveError}</p>
+          )}
         </div>
       </aside>
 
-      {/* Right Customization & Armory Window */}
+      {/* Right Customization & Profile Settings Window */}
       <section className="lg:col-span-8 system-window system-corner rounded-2xl p-5 sm:p-6 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
           <h1 className="font-display text-2xl font-bold text-white">Hunter Armory & Profile</h1>
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-900 border border-slate-800">
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-900 border border-slate-800">
             {(
               [
                 ['gear', 'Unlockable Gear'],
                 ['appearance', 'Customize Avatar'],
+                ['settings', 'Profile & Settings'],
                 ['achievements', 'Achievements'],
               ] as const
             ).map(([id, label]) => (
               <button
                 key={id}
                 type="button"
-                onClick={() => setActiveTab(id)}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                onClick={() => {
+                  setActiveTab(id);
+                  setSaveError('');
+                }}
+                className={`min-h-[38px] px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                   activeTab === id
                     ? 'bg-sky-500 text-slate-950 font-semibold'
                     : 'text-slate-400 hover:text-slate-200'
@@ -317,6 +480,320 @@ export const AvatarGearView: React.FC<Props> = ({ profile, saving, onSaveAvatar 
                   ))}
                 </div>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Full Editable Profile & Settings Panel */}
+        {activeTab === 'settings' && (
+          <div className="space-y-6">
+            {/* Measurement Units */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs font-semibold text-slate-300">Measurement Units</span>
+              <div className="inline-flex rounded-lg bg-slate-900 p-1 border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => handleUnitToggle('imperial')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                    unitSystem === 'imperial' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-400'
+                  }`}
+                >
+                  Imperial (lbs / ft)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleUnitToggle('metric')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                    unitSystem === 'metric' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-400'
+                  }`}
+                >
+                  Metric (kg / cm)
+                </button>
+              </div>
+            </div>
+
+            {/* Gender */}
+            <div>
+              <span className="block text-xs font-semibold text-slate-300 mb-2">Gender</span>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {(
+                  [
+                    ['male', 'Male'],
+                    ['female', 'Female'],
+                    ['non-binary', 'Non-Binary'],
+                    ['prefer-not-to-say', 'Prefer Not to Say'],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => {
+                      setSettingsSavedBanner(false);
+                      setSaveError('');
+                      setGender(value);
+                    }}
+                    className={`min-h-[42px] px-3 py-2 rounded-lg border text-xs font-medium transition-colors ${
+                      gender === value
+                        ? 'border-sky-400 bg-sky-500/15 text-sky-200'
+                        : 'border-slate-800 bg-slate-950/75 text-slate-400 hover:border-slate-700'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Age, Weight, Height */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label htmlFor="profile-age" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  Age (years)
+                </label>
+                <input
+                  id="profile-age"
+                  type="number"
+                  min={13}
+                  max={100}
+                  value={age}
+                  onChange={(e) => {
+                    setSettingsSavedBanner(false);
+                    setSaveError('');
+                    setAge(Number(e.target.value));
+                  }}
+                  className="w-full min-h-[42px] px-3.5 rounded-lg bg-slate-950 border border-slate-700 focus:border-sky-400 focus:outline-none font-mono tabular-nums text-white text-sm"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="profile-weight" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  Weight ({unitSystem === 'metric' ? 'kg' : 'lbs'})
+                </label>
+                <input
+                  id="profile-weight"
+                  type="number"
+                  min={unitSystem === 'metric' ? 25 : 55}
+                  max={unitSystem === 'metric' ? 350 : 770}
+                  value={weightInput}
+                  onChange={(e) => {
+                    setSettingsSavedBanner(false);
+                    setSaveError('');
+                    setWeightInput(Number(e.target.value));
+                  }}
+                  className="w-full min-h-[42px] px-3.5 rounded-lg bg-slate-950 border border-slate-700 focus:border-sky-400 focus:outline-none font-mono tabular-nums text-white text-sm"
+                />
+              </div>
+
+              {unitSystem === 'metric' ? (
+                <div>
+                  <label htmlFor="profile-height-cm" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    Height (cm)
+                  </label>
+                  <input
+                    id="profile-height-cm"
+                    type="number"
+                    min={100}
+                    max={250}
+                    value={heightCm}
+                    onChange={(e) => {
+                      setSettingsSavedBanner(false);
+                      setSaveError('');
+                      setHeightCm(Number(e.target.value));
+                    }}
+                    className="w-full min-h-[42px] px-3.5 rounded-lg bg-slate-950 border border-slate-700 focus:border-sky-400 focus:outline-none font-mono tabular-nums text-white text-sm"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <span className="block text-xs font-semibold text-slate-300 mb-1.5">Height (ft / in)</span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      aria-label="Height feet"
+                      type="number"
+                      min={3}
+                      max={8}
+                      value={heightFeet}
+                      onChange={(e) => {
+                        setSettingsSavedBanner(false);
+                        setSaveError('');
+                        setHeightFeet(Number(e.target.value));
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-lg bg-slate-950 border border-slate-700 focus:border-sky-400 focus:outline-none font-mono tabular-nums text-white text-sm"
+                    />
+                    <input
+                      aria-label="Height inches"
+                      type="number"
+                      min={0}
+                      max={11}
+                      value={heightInches}
+                      onChange={(e) => {
+                        setSettingsSavedBanner(false);
+                        setSaveError('');
+                        setHeightInches(Number(e.target.value));
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-lg bg-slate-950 border border-slate-700 focus:border-sky-400 focus:outline-none font-mono tabular-nums text-white text-sm"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Fitness Level */}
+            <div className="space-y-2.5">
+              <span className="block text-xs font-semibold text-slate-300">
+                Baseline Fitness Level
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {(Object.keys(FITNESS_LEVEL_CONFIG) as FitnessLevel[]).map((lvl) => {
+                  const cfg = FITNESS_LEVEL_CONFIG[lvl];
+                  const active = fitnessLevel === lvl;
+                  return (
+                    <button
+                      key={lvl}
+                      type="button"
+                      onClick={() => {
+                        setSettingsSavedBanner(false);
+                        setSaveError('');
+                        setFitnessLevel(lvl);
+                      }}
+                      className={`text-left p-3 rounded-xl border transition-colors ${
+                        active
+                          ? 'border-sky-400 bg-sky-500/15'
+                          : 'border-slate-800 bg-slate-950/75 hover:border-slate-700'
+                      }`}
+                    >
+                      <p className="text-xs font-semibold text-white">{cfg.label}</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{cfg.description}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Training Goals */}
+            <div className="space-y-2.5">
+              <span className="block text-xs font-semibold text-slate-300">
+                Training Goals (select 1–4)
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {FITNESS_GOALS.map((goal) => {
+                  const selected = goalDraft.includes(goal.id);
+                  return (
+                    <button
+                      key={goal.id}
+                      type="button"
+                      onClick={() => toggleGoal(goal.id)}
+                      className={`text-left p-3 rounded-xl border transition-colors flex items-start justify-between gap-2.5 ${
+                        selected
+                          ? 'border-sky-400 bg-sky-500/15'
+                          : 'border-slate-800 bg-slate-950/75 hover:border-slate-700'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-xs font-semibold text-white">{goal.label}</p>
+                        <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{goal.summary}</p>
+                      </div>
+                      {selected && <Check className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {physiquePreview && (
+              <div className="rounded-xl border border-sky-400/35 bg-sky-950/25 p-4 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-mono font-semibold text-sky-300 inline-flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Physique Calibration · {physiquePreview.label}
+                  </p>
+                  <span className="text-xs font-mono text-slate-300 tabular-nums">
+                    {physiquePreview.effectiveRank}-Rank · BMI {physiquePreview.bmi}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  {physiquePreview.focusSummary}
+                </p>
+                <p className="text-[11px] font-mono text-sky-200/80">
+                  Key Targets:{' '}
+                  {[
+                    ...physiquePreview.priorityBodyweightIds.slice(0, 3),
+                    ...physiquePreview.priorityWeightIds.slice(0, 1),
+                    ...physiquePreview.priorityCardioIds.slice(0, 1),
+                  ]
+                    .map((id) => EXERCISE_BY_ID[id]?.name)
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              </div>
+            )}
+
+            {/* Weekly Off Days */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-300">
+                  Weekly Off Days (max 4 per week)
+                </span>
+                <span className="text-xs font-mono text-sky-300 tabular-nums">
+                  {7 - offDaysDraft.length} Train / {offDaysDraft.length} Off
+                </span>
+              </div>
+              <div className="grid grid-cols-7 gap-2">
+                {DAY_OF_WEEK_LABELS.map((label, idx) => {
+                  const isOff = offDaysDraft.includes(idx);
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => toggleOffDay(idx)}
+                      className={`min-h-[54px] rounded-xl border flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                        isOff
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                          : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <span className="text-xs font-semibold">{label}</span>
+                      <span className="text-[10px] text-slate-400">{isOff ? 'Off' : 'Train'}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={recalibrateUpcoming}
+                onChange={(e) => setRecalibrateUpcoming(e.target.checked)}
+                className="mt-0.5 rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-sky-500"
+              />
+              <span>
+                Recalibrate upcoming unstarted days in my active month using these updated profile
+                settings &amp; off days (past, completed, in-progress, and manually edited days stay
+                untouched).
+              </span>
+            </label>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+              {saveError ? (
+                <p className="text-xs text-rose-300">{saveError}</p>
+              ) : settingsSavedBanner ? (
+                <p className="text-xs text-emerald-300">
+                  Profile settings synced to Firestore.
+                </p>
+              ) : (
+                <span className="text-xs text-slate-400">
+                  Current Rank: <strong className="text-sky-300 font-mono">{rank.title}</strong>
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSaveSettings()}
+                className="min-h-[42px] px-5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold text-xs transition-colors"
+              >
+                {saving ? 'Saving...' : 'Save Profile Settings'}
+              </button>
             </div>
           </div>
         )}

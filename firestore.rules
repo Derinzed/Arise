@@ -27,19 +27,13 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // Allows verified OAuth/Google users AND username+password accounts (password provider)
-    // while strictly blocking unverified OAuth spoofing and anonymous accounts.
+    // Strictly allows username+password authenticated accounts (blocks anonymous auth).
     function isVerifiedHunter() {
-      return isSignedIn() && (
-        request.auth.token.email_verified == true ||
-        request.auth.token.firebase.sign_in_provider == 'password'
-      );
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'password';
     }
 
-    function isBootstrappedAdmin() {
-      return isSignedIn()
-        && request.auth.token.email == 'WWJD144000@gmail.com'
-        && request.auth.token.email_verified == true;
+    function isAdminClaimed() {
+      return exists(/databases/$(database)/documents/system/adminBootstrap);
     }
 
     function isRegisteredAdmin() {
@@ -48,7 +42,17 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isBootstrappedAdmin() || isRegisteredAdmin();
+      return isRegisteredAdmin();
+    }
+
+    // One-time atomic bootstrap: only the first user who reserves the 'admin' username
+    // before /system/adminBootstrap exists can register as the initial Firestore admin.
+    function isFirstAdminClaim(uid) {
+      return isVerifiedHunter()
+        && !isAdminClaimed()
+        && request.auth.uid == uid
+        && existsAfter(/databases/$(database)/documents/usernames/admin)
+        && getAfter(/databases/$(database)/documents/usernames/admin).data.uid == uid;
     }
 
     function isOwner(uid) {
@@ -87,9 +91,17 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAdminBootstrap(data) {
+      return data.keys().hasAll(['claimed', 'adminUid', 'adminUsername', 'createdAt'])
+        && data.keys().hasOnly(['claimed', 'adminUid', 'adminUsername', 'createdAt'])
+        && data.claimed == true
+        && isValidId(data.adminUid)
+        && data.adminUsername == 'admin'
+        && data.createdAt is timestamp;
+    }
+
     function isValidStatsMap(stats) {
       return stats is map
-        && stats.keys().hasAll(['str', 'agi', 'vit', 'end'])
         && stats.keys().hasOnly(['str', 'agi', 'vit', 'end'])
         && stats.str is number && stats.str >= 1 && stats.str <= 9999
         && stats.agi is number && stats.agi >= 1 && stats.agi <= 9999
@@ -99,7 +111,6 @@ service cloud.firestore {
 
     function isValidAvatarMap(avatar) {
       return avatar is map
-        && avatar.keys().hasAll(['bodyType', 'hairStyle', 'hairColor', 'eyeGlow', 'auraColor', 'armorId', 'weaponId', 'cloakId', 'title'])
         && avatar.keys().hasOnly(['bodyType', 'hairStyle', 'hairColor', 'eyeGlow', 'auraColor', 'armorId', 'weaponId', 'cloakId', 'title'])
         && avatar.bodyType is string && avatar.bodyType.size() >= 1 && avatar.bodyType.size() <= 32
         && avatar.hairStyle is string && avatar.hairStyle.size() >= 1 && avatar.hairStyle.size() <= 32
@@ -124,7 +135,8 @@ service cloud.firestore {
         && (arr.size() == 0 || (arr[0] is number && arr[0] >= 0 && arr[0] <= 6));
     }
 
-    function isValidHunterProfile(data) {
+    // Strict create-time key allowlist (updates enforce strict keys via affectedKeys().hasOnly)
+    function isValidNewHunterKeys(data) {
       return data.keys().hasAll([
           'uid', 'username', 'schemaVersion', 'onboardingComplete',
           'gender', 'weightKg', 'heightCm', 'age', 'unitSystem', 'fitnessLevel',
@@ -143,15 +155,18 @@ service cloud.firestore {
           'unlockedAchievementIds', 'levelUpRewards', 'lastEvaluatedDate',
           'activePlanId', 'activeSpecialQuest', 'lastPenaltyNotice',
           'createdAt', 'updatedAt'
-        ])
-        && isValidId(data.uid)
+        ]);
+    }
+
+    function isValidHunterProfile(data) {
+      return isValidId(data.uid)
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 24 && data.username.matches('^[a-zA-Z0-9_\\-]+$')
         && data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 100
         && data.onboardingComplete is bool
         && data.gender in ['male', 'female', 'non-binary', 'prefer-not-to-say']
-        && data.weightKg is number && data.weightKg >= 25 && data.weightKg <= 350
-        && data.heightCm is number && data.heightCm >= 100 && data.heightCm <= 250
-        && data.age is number && data.age >= 13 && data.age <= 100
+        && data.weightKg is number && data.weightKg >= 20 && data.weightKg <= 400
+        && data.heightCm is number && data.heightCm >= 90 && data.heightCm <= 260
+        && data.age is number && data.age >= 10 && data.age <= 110
         && data.unitSystem in ['imperial', 'metric']
         && data.fitnessLevel in ['beginner', 'novice', 'intermediate', 'advanced']
         && isValidStringArray(data.goals, 8)
@@ -209,6 +224,18 @@ service cloud.firestore {
     // Collection Rules
     // ---------------------------------------------------------
 
+    // /system/adminBootstrap (One-time immutable admin claim lock)
+    match /system/adminBootstrap {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isFirstAdminClaim(request.auth.uid)
+        && isValidAdminBootstrap(incoming())
+        && incoming().adminUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid));
+      allow update, delete: if false;
+    }
+
     // /usernames/{usernameLower}
     match /usernames/{usernameLower} {
       allow get: if isSignedIn() && isValidId(usernameLower);
@@ -230,11 +257,18 @@ service cloud.firestore {
     match /admins/{adminUid} {
       allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
       allow list: if isAdmin();
-      allow create: if isAdmin()
-        && isValidId(adminUid)
+      allow create: if isValidId(adminUid)
         && isValidAdminRecord(incoming())
         && incoming().uid == adminUid
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() || (
+            isFirstAdminClaim(adminUid)
+            && incoming().username == 'admin'
+            && incoming().grantedBy == adminUid
+            && existsAfter(/databases/$(database)/documents/system/adminBootstrap)
+          )
+        );
       allow update: if isAdmin()
         && isValidId(adminUid)
         && isValidAdminRecord(incoming())
@@ -249,42 +283,34 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isVerifiedHunter()
         && isValidId(hunterId)
+        && isValidNewHunterKeys(incoming())
         && isValidHunterProfile(incoming())
         && incoming().uid == hunterId
         && (isOwner(hunterId) || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedHunter()
+        && resource != null
         && isValidId(hunterId)
         && isValidHunterProfile(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin() || (
+          (
             isOwner(hunterId)
             && incoming().username == existing().username
-            && (
-              // Action 1: Onboarding & Profile/Preferences Update
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'onboardingComplete', 'gender', 'weightKg', 'heightCm', 'age',
-                'unitSystem', 'fitnessLevel', 'goals', 'offDays', 'activePlanId',
-                'lastEvaluatedDate', 'updatedAt'
-              ]) ||
-              // Action 2: Avatar & Equipment Customization
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'avatar', 'updatedAt'
-              ]) ||
-              // Action 3: Quest Completion, XP, Level-Up, Achievements & Special Quest
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'level', 'xp', 'totalXp', 'streak', 'longestStreak',
-                'workoutsCompleted', 'specialQuestsCompleted', 'stats',
-                'avatar', 'unlockedGearIds', 'revokedGearIds',
-                'unlockedAchievementIds', 'levelUpRewards', 'lastEvaluatedDate',
-                'activePlanId', 'activeSpecialQuest', 'lastPenaltyNotice', 'updatedAt'
-              ])
-            )
-          )
+            && incoming().schemaVersion == existing().schemaVersion
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'onboardingComplete', 'gender', 'weightKg', 'heightCm', 'age',
+              'unitSystem', 'fitnessLevel', 'goals', 'offDays',
+              'level', 'xp', 'totalXp', 'streak', 'longestStreak',
+              'workoutsCompleted', 'specialQuestsCompleted', 'stats',
+              'avatar', 'unlockedGearIds', 'revokedGearIds',
+              'unlockedAchievementIds', 'levelUpRewards', 'lastEvaluatedDate',
+              'activePlanId', 'activeSpecialQuest', 'lastPenaltyNotice', 'updatedAt'
+            ])
+          ) || isAdmin()
         );
       allow delete: if isAdmin() && isValidId(hunterId);
 
@@ -310,6 +336,7 @@ service cloud.firestore {
           && (isOwner(hunterId) || isAdmin())
           && exists(/databases/$(database)/documents/hunters/$(hunterId));
         allow update: if isVerifiedHunter()
+          && resource != null
           && isValidId(hunterId)
           && isValidId(planId)
           && isValidMonthlyPlan(incoming())
@@ -319,16 +346,17 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && exists(/databases/$(database)/documents/hunters/$(hunterId))
           && (
-            isAdmin() || (
+            (
               isOwner(hunterId)
               && existing().status != 'completed'
               && (
-                // Action 1: Update daily quests (progress or exercise modification)
+                // Action 1: Update daily quests or recalibrate upcoming schedule/off days
                 incoming().diff(existing()).affectedKeys().hasOnly(['days', 'updatedAt']) ||
+                incoming().diff(existing()).affectedKeys().hasOnly(['days', 'offDays', 'updatedAt']) ||
                 // Action 2: Complete month with weekly feedback
                 incoming().diff(existing()).affectedKeys().hasOnly(['days', 'status', 'weeklyFeedback', 'feedbackNote', 'updatedAt'])
               )
-            )
+            ) || isAdmin()
           );
         allow delete: if isAdmin() && isValidId(hunterId) && isValidId(planId);
       }

@@ -1,16 +1,19 @@
 import React, { useState } from 'react';
-import { AlertCircle, ArrowRight, Lock, User as UserIcon } from 'lucide-react';
+import { AlertCircle, ArrowRight, Lock, Shield, User as UserIcon } from 'lucide-react';
 import {
   formatAuthError,
-  signInWithGoogleAccount,
+  RESERVED_ADMIN_USERNAME,
+  setupTraditionalAdminAccount,
   signInWithUsernamePassword,
   signUpWithUsernamePassword,
 } from '../firebase/authService';
 import { FIREBASE_PROJECT_ID } from '../firebase/config';
 import { PWAInstallButton } from './PWAInstallButton';
 
+type AuthMode = 'login' | 'signup' | 'admin_setup';
+
 export const AuthScreen: React.FC = () => {
-  const [mode, setMode] = useState<'login' | 'signup'>('signup');
+  const [mode, setMode] = useState<AuthMode>('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -18,19 +21,32 @@ export const AuthScreen: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState('');
   const [needsEmailPasswordSetup, setNeedsEmailPasswordSetup] = useState(false);
 
+  const switchMode = (next: AuthMode) => {
+    setMode(next);
+    setErrorMsg('');
+    setNeedsEmailPasswordSetup(false);
+    if (next === 'admin_setup') {
+      setUsername(RESERVED_ADMIN_USERNAME);
+    } else if (username === RESERVED_ADMIN_USERNAME && next === 'signup') {
+      setUsername('');
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
     setNeedsEmailPasswordSetup(false);
 
-    if (mode === 'signup' && password !== confirmPassword) {
+    if ((mode === 'signup' || mode === 'admin_setup') && password !== confirmPassword) {
       setErrorMsg('Passwords do not match.');
       return;
     }
 
     setLoading(true);
     try {
-      if (mode === 'signup') {
+      if (mode === 'admin_setup') {
+        await setupTraditionalAdminAccount(password);
+      } else if (mode === 'signup') {
         await signUpWithUsernamePassword(username, password);
       } else {
         await signInWithUsernamePassword(username, password);
@@ -39,20 +55,6 @@ export const AuthScreen: React.FC = () => {
       const formatted = formatAuthError(err);
       setErrorMsg(formatted.message);
       setNeedsEmailPasswordSetup(formatted.needsEmailPasswordSetup);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setErrorMsg('');
-    setNeedsEmailPasswordSetup(false);
-    setLoading(true);
-    try {
-      await signInWithGoogleAccount();
-    } catch (err) {
-      const formatted = formatAuthError(err);
-      setErrorMsg(formatted.message);
     } finally {
       setLoading(false);
     }
@@ -128,22 +130,34 @@ export const AuthScreen: React.FC = () => {
           <div className="system-window system-corner rounded-2xl p-6 sm:p-8 space-y-6">
             <div className="space-y-1">
               <h2 className="font-display text-2xl font-bold text-white">
-                {mode === 'signup' ? 'Create Hunter Account' : 'Hunter Sign In'}
+                {mode === 'login' && 'Hunter Sign In'}
+                {mode === 'signup' && 'Create Hunter Account'}
+                {mode === 'admin_setup' && 'Register Admin Account'}
               </h2>
               <p className="text-sm text-slate-400">
-                Username and password only — your progress syncs securely to Firestore.
+                {mode === 'admin_setup'
+                  ? 'Set a password for the reserved "admin" username once to claim and lock Admin Console access in Firestore.'
+                  : 'Username and password only — your progress syncs securely to Firestore.'}
               </p>
             </div>
 
             {/* Mode Switch */}
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-900/90 border border-slate-800">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-900/90 border border-slate-800">
               <button
                 type="button"
-                onClick={() => {
-                  setMode('signup');
-                  setErrorMsg('');
-                }}
-                className={`min-h-[40px] rounded-md text-sm font-medium transition-colors ${
+                onClick={() => switchMode('login')}
+                className={`min-h-[40px] rounded-md text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                  mode === 'login'
+                    ? 'bg-sky-500 text-slate-950 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('signup')}
+                className={`min-h-[40px] rounded-md text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
                   mode === 'signup'
                     ? 'bg-sky-500 text-slate-950 font-semibold'
                     : 'text-slate-400 hover:text-slate-200'
@@ -153,17 +167,14 @@ export const AuthScreen: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setMode('login');
-                  setErrorMsg('');
-                }}
-                className={`min-h-[40px] rounded-md text-sm font-medium transition-colors ${
-                  mode === 'login'
+                onClick={() => switchMode('admin_setup')}
+                className={`min-h-[40px] rounded-md text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                  mode === 'admin_setup'
                     ? 'bg-sky-500 text-slate-950 font-semibold'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Sign In
+                Admin Setup
               </button>
             </div>
 
@@ -173,25 +184,34 @@ export const AuthScreen: React.FC = () => {
                   Username
                 </label>
                 <div className="relative">
-                  <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  {mode === 'admin_setup' ? (
+                    <Shield className="w-4 h-4 text-sky-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  ) : (
+                    <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  )}
                   <input
                     id="arise-username"
                     type="text"
                     required
                     minLength={3}
                     maxLength={24}
+                    readOnly={mode === 'admin_setup'}
                     autoComplete="username"
-                    value={username}
+                    value={mode === 'admin_setup' ? RESERVED_ADMIN_USERNAME : username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="e.g. shadow_monarch"
-                    className="w-full min-h-[44px] pl-10 pr-4 rounded-lg bg-slate-950/90 border border-slate-700 focus:border-sky-400 focus:outline-none text-sm text-white placeholder:text-slate-500"
+                    placeholder="e.g. shadow_monarch or admin"
+                    className={`w-full min-h-[44px] pl-10 pr-4 rounded-lg border text-sm focus:outline-none ${
+                      mode === 'admin_setup'
+                        ? 'bg-slate-900/90 border-sky-400/40 text-sky-200 font-mono cursor-not-allowed'
+                        : 'bg-slate-950/90 border-slate-700 focus:border-sky-400 text-white placeholder:text-slate-500'
+                    }`}
                   />
                 </div>
               </div>
 
               <div>
                 <label htmlFor="arise-password" className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Password
+                  {mode === 'admin_setup' ? 'Choose Admin Password' : 'Password'}
                 </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -200,7 +220,7 @@ export const AuthScreen: React.FC = () => {
                     type="password"
                     required
                     minLength={6}
-                    autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Minimum 6 characters"
@@ -209,7 +229,7 @@ export const AuthScreen: React.FC = () => {
                 </div>
               </div>
 
-              {mode === 'signup' && (
+              {(mode === 'signup' || mode === 'admin_setup') && (
                 <div>
                   <label
                     htmlFor="arise-confirm-password"
@@ -260,29 +280,20 @@ export const AuthScreen: React.FC = () => {
               >
                 {loading
                   ? 'Connecting...'
-                  : mode === 'signup'
-                    ? 'Create Account'
-                    : 'Sign In'}
+                  : mode === 'admin_setup'
+                    ? 'Claim Admin Account'
+                    : mode === 'signup'
+                      ? 'Create Account'
+                      : 'Sign In'}
                 {!loading && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>
 
-            <div className="relative flex items-center justify-center">
-              <div className="border-t border-slate-800 w-full" />
-              <span className="px-3 text-xs text-slate-500 bg-[#0A1326] whitespace-nowrap">
-                or quick access
-              </span>
-              <div className="border-t border-slate-800 w-full" />
-            </div>
-
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void handleGoogleSignIn()}
-              className="w-full min-h-[44px] rounded-lg border border-slate-700 hover:border-sky-400/50 bg-slate-900/70 hover:bg-slate-800/80 text-slate-200 font-medium text-sm transition-colors"
-            >
-              Continue with Google (Admin & Instant Login)
-            </button>
+            {mode === 'admin_setup' && (
+              <p className="text-xs text-slate-400 leading-relaxed border-t border-slate-800 pt-4">
+                After claiming once, sign in anytime using the <strong className="text-slate-200">Sign In</strong> tab with username <span className="font-mono text-sky-300">admin</span> and your password.
+              </p>
+            )}
           </div>
         </div>
       </main>

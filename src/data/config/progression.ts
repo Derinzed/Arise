@@ -2,6 +2,8 @@ import type {
   FitnessGoalId,
   FitnessLevel,
   HunterRank,
+  PhysiqueFrameTier,
+  PhysiqueRankBand,
   WeeklyFeedbackOption,
 } from '../../types/arise';
 
@@ -29,6 +31,22 @@ export const HUNTER_RANKS: RankTier[] = [
   { rank: 'S', title: 'S-Rank Monarch', minLevel: 45, accentHex: '#C084FC' },
 ];
 
+export const RANK_ORDER: Record<HunterRank, number> = {
+  E: 0,
+  D: 1,
+  C: 2,
+  B: 3,
+  A: 4,
+  S: 5,
+};
+
+export const FITNESS_LEVEL_TO_RANK: Record<FitnessLevel, HunterRank> = {
+  beginner: 'E',
+  novice: 'D',
+  intermediate: 'C',
+  advanced: 'B',
+};
+
 export interface GoalConfig {
   id: FitnessGoalId;
   label: string;
@@ -39,6 +57,15 @@ export interface GoalConfig {
 }
 
 export const FITNESS_GOALS: GoalConfig[] = [
+  {
+    id: 'physical_appearance',
+    label: 'Physical Appearance & Aesthetics',
+    summary:
+      'Adapts to your height, weight, and current Hunter Rank to sculpt the best physique for your build.',
+    preferredCategories: ['bodyweight', 'weights', 'cardio'],
+    repMultiplier: 1.08,
+    cardioMultiplier: 1.0,
+  },
   {
     id: 'build_strength',
     label: 'Build Strength',
@@ -88,6 +115,201 @@ export const FITNESS_GOALS: GoalConfig[] = [
     cardioMultiplier: 1.0,
   },
 ];
+
+export interface PhysiqueStrategyRule {
+  label: string;
+  focusSummary: string;
+  priorityBodyweightIds: string[];
+  priorityWeightIds: string[];
+  priorityCardioIds: string[];
+  includeWeightEveryDay: boolean;
+  repMultiplier: number;
+  cardioMultiplier: number;
+}
+
+/**
+ * Data-driven physical appearance matrix keyed by BMI-derived frame tier and Hunter Rank band.
+ * - lean_build (BMI < 20.5): Build visible shoulder width, chest, back, and leg fullness with light cardio.
+ * - athletic_sculpt (20.5 <= BMI < 26.5): Classic V-taper, defined arms/shoulders, tight core, lean conditioning.
+ * - lean_cut (BMI >= 26.5): High-output fat loss & posture/muscle preservation tailored to joint load and rank.
+ */
+export const PHYSIQUE_STRATEGY_TABLE: Record<
+  PhysiqueFrameTier,
+  Record<PhysiqueRankBand, PhysiqueStrategyRule>
+> = {
+  lean_build: {
+    foundation: {
+      label: 'Frame Building · Foundation',
+      focusSummary:
+        'Targets upper-body width, chest fullness, and leg mass with accessible compound moves and low-burn recovery walks to preserve calories for muscle growth.',
+      priorityBodyweightIds: [
+        'push-ups',
+        'inverted-rows',
+        'bodyweight-squats',
+        'incline-push-ups',
+        'plank-hold',
+        'walking-lunges',
+      ],
+      priorityWeightIds: ['dumbbell-overhead-press', 'dumbbell-rows', 'dumbbell-goblet-squats'],
+      priorityCardioIds: ['brisk-walking'],
+      includeWeightEveryDay: true,
+      repMultiplier: 1.08,
+      cardioMultiplier: 0.7,
+    },
+    intermediate: {
+      label: 'Lean Mass & Shoulder Width',
+      focusSummary:
+        'Emphasizes deltoid, upper-chest, back, and quad hypertrophy using pike push-ups, rows, and weighted presses while keeping cardio minimal for growth.',
+      priorityBodyweightIds: [
+        'pike-push-ups',
+        'push-ups',
+        'inverted-rows',
+        'bodyweight-squats',
+        'walking-lunges',
+        'sit-ups',
+      ],
+      priorityWeightIds: ['dumbbell-overhead-press', 'dumbbell-rows', 'dumbbell-goblet-squats'],
+      priorityCardioIds: ['brisk-walking', 'jogging'],
+      includeWeightEveryDay: true,
+      repMultiplier: 1.14,
+      cardioMultiplier: 0.72,
+    },
+    elite: {
+      label: 'Sovereign Hypertrophy & V-Taper',
+      focusSummary:
+        'High-tension calisthenics (pull-ups, diamond & pike push-ups) paired with heavy dumbbell compounds to carve broad shoulders, thick lats, and defined arms.',
+      priorityBodyweightIds: [
+        'pull-ups',
+        'pike-push-ups',
+        'diamond-push-ups',
+        'push-ups',
+        'inverted-rows',
+        'walking-lunges',
+      ],
+      priorityWeightIds: ['dumbbell-overhead-press', 'dumbbell-rows', 'dumbbell-goblet-squats'],
+      priorityCardioIds: ['brisk-walking', 'jogging'],
+      includeWeightEveryDay: true,
+      repMultiplier: 1.2,
+      cardioMultiplier: 0.75,
+    },
+  },
+  athletic_sculpt: {
+    foundation: {
+      label: 'Posture & Core Definition',
+      focusSummary:
+        'Builds crisp athletic symmetry—chest, upper back posture, tight abs, and toned legs—balanced with steady fat-burning cardio.',
+      priorityBodyweightIds: [
+        'push-ups',
+        'inverted-rows',
+        'plank-hold',
+        'sit-ups',
+        'walking-lunges',
+        'bodyweight-squats',
+      ],
+      priorityWeightIds: ['dumbbell-rows', 'dumbbell-overhead-press', 'dumbbell-goblet-squats'],
+      priorityCardioIds: ['brisk-walking', 'jogging'],
+      includeWeightEveryDay: false,
+      repMultiplier: 1.05,
+      cardioMultiplier: 1.02,
+    },
+    intermediate: {
+      label: 'V-Taper & Sculpted Core',
+      focusSummary:
+        'Balances shoulder/lat width, defined triceps, and athletic abdominal conditioning with steady jogging to keep body fat crisp.',
+      priorityBodyweightIds: [
+        'pike-push-ups',
+        'push-ups',
+        'inverted-rows',
+        'mountain-climbers',
+        'sit-ups',
+        'walking-lunges',
+        'plank-hold',
+      ],
+      priorityWeightIds: ['dumbbell-overhead-press', 'dumbbell-rows', 'dumbbell-goblet-squats'],
+      priorityCardioIds: ['jogging', 'brisk-walking'],
+      includeWeightEveryDay: true,
+      repMultiplier: 1.1,
+      cardioMultiplier: 1.06,
+    },
+    elite: {
+      label: 'Razor-Sharp Athletic Physique',
+      focusSummary:
+        'Combines strict pull-ups, diamond & pike push-ups, and core burners with weighted sculptors and running for maximum definition and leanness.',
+      priorityBodyweightIds: [
+        'pull-ups',
+        'diamond-push-ups',
+        'pike-push-ups',
+        'mountain-climbers',
+        'sit-ups',
+        'walking-lunges',
+        'burpees',
+      ],
+      priorityWeightIds: ['dumbbell-overhead-press', 'dumbbell-rows', 'dumbbell-goblet-squats'],
+      priorityCardioIds: ['jogging', 'distance-running'],
+      includeWeightEveryDay: true,
+      repMultiplier: 1.15,
+      cardioMultiplier: 1.1,
+    },
+  },
+  lean_cut: {
+    foundation: {
+      label: 'Lean-Down & Joint-Safe Tone',
+      focusSummary:
+        'Prioritizes steady fat loss and lean muscle preservation with joint-friendly full-body strength, posture rows, core bracing, and brisk walking.',
+      priorityBodyweightIds: [
+        'incline-push-ups',
+        'bodyweight-squats',
+        'inverted-rows',
+        'plank-hold',
+        'walking-lunges',
+        'push-ups',
+      ],
+      priorityWeightIds: ['dumbbell-goblet-squats', 'dumbbell-rows', 'dumbbell-overhead-press'],
+      priorityCardioIds: ['brisk-walking'],
+      includeWeightEveryDay: false,
+      repMultiplier: 0.98,
+      cardioMultiplier: 1.22,
+    },
+    intermediate: {
+      label: 'Metabolic Recomp & Definition',
+      focusSummary:
+        'Accelerates fat loss while preserving upper-body shape and leg strength through metabolic core circuits, rows, squats, and brisk walking/jogging.',
+      priorityBodyweightIds: [
+        'mountain-climbers',
+        'push-ups',
+        'walking-lunges',
+        'inverted-rows',
+        'bodyweight-squats',
+        'plank-hold',
+        'sit-ups',
+      ],
+      priorityWeightIds: ['dumbbell-rows', 'dumbbell-goblet-squats', 'dumbbell-overhead-press'],
+      priorityCardioIds: ['brisk-walking', 'jogging'],
+      includeWeightEveryDay: true,
+      repMultiplier: 1.02,
+      cardioMultiplier: 1.28,
+    },
+    elite: {
+      label: 'High-Output Cut & Conditioning',
+      focusSummary:
+        'High-calorie-burn circuits (burpees, mountain climbers, lunges) paired with pull-ups and dumbbell strength work to shed fat rapidly without losing shape.',
+      priorityBodyweightIds: [
+        'burpees',
+        'mountain-climbers',
+        'pull-ups',
+        'push-ups',
+        'walking-lunges',
+        'pike-push-ups',
+        'plank-hold',
+      ],
+      priorityWeightIds: ['dumbbell-goblet-squats', 'dumbbell-rows', 'dumbbell-overhead-press'],
+      priorityCardioIds: ['jogging', 'distance-running', 'brisk-walking'],
+      includeWeightEveryDay: true,
+      repMultiplier: 1.06,
+      cardioMultiplier: 1.32,
+    },
+  },
+};
 
 export const FITNESS_LEVEL_CONFIG: Record<
   FitnessLevel,

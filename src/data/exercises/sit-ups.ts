@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Exhale as you curl your torso upward through your abdominals.',
     'Control the lowering phase all the way back to the mat.',
   ],
-  goalTags: ['general_fitness', 'build_endurance', 'lose_weight', 'build_strength'],
+  goalTags: ['general_fitness', 'physical_appearance', 'build_endurance', 'lose_weight', 'build_strength'],
   videoGuide: {
     youtubeId: '1fbU_MkV7NE',
     title: 'Proper Sit-Up Technique',

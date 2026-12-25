@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Keep breathing steadily through your nose without holding your breath.',
     'Stop or rest briefly if your lower back begins to dip.',
   ],
-  goalTags: ['improve_mobility', 'general_fitness', 'build_endurance', 'lose_weight'],
+  goalTags: ['improve_mobility', 'physical_appearance', 'general_fitness', 'build_endurance', 'lose_weight'],
   videoGuide: {
     youtubeId: 'pSHjTRCQxIw',
     title: 'How To Do A Plank Correctly',

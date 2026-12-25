@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Squeeze your lat at the top for a full beat before lowering slowly.',
     'Split total reps evenly between left and right arms.',
   ],
-  goalTags: ['build_strength', 'gain_muscle', 'general_fitness'],
+  goalTags: ['build_strength', 'gain_muscle', 'physical_appearance', 'general_fitness'],
   videoGuide: {
     youtubeId: 'pYcpY20QaE8',
     title: 'Dumbbell Row Proper Technique',

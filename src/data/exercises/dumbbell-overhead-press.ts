@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Press weights overhead until biceps finish alongside your ears.',
     'Lower smoothly back to shoulder height with zero lower-back arch.',
   ],
-  goalTags: ['build_strength', 'gain_muscle', 'general_fitness'],
+  goalTags: ['build_strength', 'gain_muscle', 'physical_appearance', 'general_fitness'],
   videoGuide: {
     youtubeId: 'qEwKCR5JCog',
     title: 'Standing Dumbbell Shoulder Press Guide',

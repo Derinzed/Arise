@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
-import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ArrowLeft, ArrowRight, Check, Sparkles } from 'lucide-react';
 import {
   DAY_OF_WEEK_LABELS,
   FITNESS_GOALS,
   FITNESS_LEVEL_CONFIG,
 } from '../data/config/progression';
+import { EXERCISE_BY_ID } from '../data/exercises';
+import { getPhysiquePrescription } from '../lib/workoutGenerator';
 import type {
   FitnessGoalId,
   FitnessLevel,
@@ -36,17 +38,33 @@ export const OnboardingFlow: React.FC<Props> = ({ profile, saving, onComplete })
   const [weightInput, setWeightInput] = useState<number>(
     profile.unitSystem === 'metric' ? Math.round(profile.weightKg) : Math.round(profile.weightKg * 2.20462)
   );
+  const initialTotalInches = Math.round((profile.heightCm || 175) / 2.54);
   const [heightCm, setHeightCm] = useState<number>(Math.round(profile.heightCm || 175));
-  const [heightFeet, setHeightFeet] = useState<number>(Math.floor((profile.heightCm || 175) / 30.48));
-  const [heightInches, setHeightInches] = useState<number>(
-    Math.round(((profile.heightCm || 175) / 2.54) % 12)
-  );
+  const [heightFeet, setHeightFeet] = useState<number>(Math.floor(initialTotalInches / 12));
+  const [heightInches, setHeightInches] = useState<number>(initialTotalInches % 12);
   const [fitnessLevel, setFitnessLevel] = useState<FitnessLevel>(profile.fitnessLevel || 'beginner');
   const [goals, setGoals] = useState<FitnessGoalId[]>(
     profile.goals.length > 0 ? profile.goals : ['general_fitness']
   );
   const [offDays, setOffDays] = useState<number[]>(profile.offDays.length > 0 ? profile.offDays : [0, 3]);
   const [error, setError] = useState('');
+
+  const physiquePreview = useMemo(() => {
+    if (!goals.includes('physical_appearance')) return null;
+    const computedWeightKg =
+      unitSystem === 'metric' ? weightInput : Number((weightInput / 2.20462).toFixed(1));
+    const computedHeightCm =
+      unitSystem === 'metric'
+        ? heightCm
+        : Math.round((heightFeet * 12 + heightInches) * 2.54);
+    if (computedWeightKg < 25 || computedHeightCm < 100) return null;
+    return getPhysiquePrescription({
+      weightKg: computedWeightKg,
+      heightCm: computedHeightCm,
+      level: profile.level,
+      fitnessLevel,
+    });
+  }, [goals, unitSystem, weightInput, heightCm, heightFeet, heightInches, profile.level, fitnessLevel]);
 
   const handleUnitToggle = (next: UnitSystem) => {
     if (next === unitSystem) return;
@@ -55,9 +73,9 @@ export const OnboardingFlow: React.FC<Props> = ({ profile, saving, onComplete })
       setHeightCm(Math.round((heightFeet * 12 + heightInches) * 2.54));
     } else {
       setWeightInput(Math.round(weightInput * 2.20462));
-      const totalIn = heightCm / 2.54;
+      const totalIn = Math.round(heightCm / 2.54);
       setHeightFeet(Math.floor(totalIn / 12));
-      setHeightInches(Math.round(totalIn % 12));
+      setHeightInches(totalIn % 12);
     }
     setUnitSystem(next);
   };
@@ -92,32 +110,40 @@ export const OnboardingFlow: React.FC<Props> = ({ profile, saving, onComplete })
         ? heightCm
         : Math.round((heightFeet * 12 + heightInches) * 2.54);
 
-    if (age < 13 || age > 100) {
+    if (!Number.isFinite(age) || age < 13 || age > 100) {
       setError('Please enter an age between 13 and 100.');
       setStep(1);
       return;
     }
-    if (computedWeightKg < 25 || computedWeightKg > 350) {
-      setError('Please enter a valid weight.');
+    if (!Number.isFinite(computedWeightKg) || computedWeightKg < 25 || computedWeightKg > 350) {
+      setError('Please enter a valid weight (55–770 lbs / 25–350 kg).');
       setStep(1);
       return;
     }
-    if (computedHeightCm < 100 || computedHeightCm > 250) {
-      setError('Please enter a valid height.');
+    if (!Number.isFinite(computedHeightCm) || computedHeightCm < 100 || computedHeightCm > 250) {
+      setError('Please enter a valid height (3\'4"–8\'2" / 100–250 cm).');
       setStep(1);
       return;
     }
 
-    await onComplete({
-      gender,
-      weightKg: computedWeightKg,
-      heightCm: computedHeightCm,
-      age,
-      unitSystem,
-      fitnessLevel,
-      goals,
-      offDays,
-    });
+    try {
+      await onComplete({
+        gender,
+        weightKg: computedWeightKg,
+        heightCm: computedHeightCm,
+        age: Math.round(age),
+        unitSystem,
+        fitnessLevel,
+        goals,
+        offDays,
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? 'Could not save your profile right now. Please try again.'
+          : 'Could not save your profile right now.'
+      );
+    }
   };
 
   return (
@@ -336,6 +362,34 @@ export const OnboardingFlow: React.FC<Props> = ({ profile, saving, onComplete })
                   );
                 })}
               </div>
+
+              {physiquePreview && (
+                <div className="mt-3 rounded-xl border border-sky-400/35 bg-sky-950/25 p-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-mono font-semibold text-sky-300 inline-flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Physique Calibration · {physiquePreview.label}
+                    </p>
+                    <span className="text-xs font-mono text-slate-300 tabular-nums">
+                      {physiquePreview.effectiveRank}-Rank · BMI {physiquePreview.bmi}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {physiquePreview.focusSummary}
+                  </p>
+                  <p className="text-[11px] font-mono text-sky-200/80">
+                    Key Targets:{' '}
+                    {[
+                      ...physiquePreview.priorityBodyweightIds.slice(0, 3),
+                      ...physiquePreview.priorityWeightIds.slice(0, 1),
+                      ...physiquePreview.priorityCardioIds.slice(0, 1),
+                    ]
+                      .map((id) => EXERCISE_BY_ID[id]?.name)
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         )}

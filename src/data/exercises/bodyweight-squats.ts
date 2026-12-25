@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Keep knees tracking over your middle toes and chest proud.',
     'Drive cleanly through full feet to stand tall at the top.',
   ],
-  goalTags: ['build_strength', 'lose_weight', 'general_fitness', 'improve_mobility', 'gain_muscle'],
+  goalTags: ['build_strength', 'lose_weight', 'physical_appearance', 'general_fitness', 'improve_mobility', 'gain_muscle'],
   videoGuide: {
     youtubeId: 'aclHkVaku9U',
     title: 'How To Do A Bodyweight Squat',

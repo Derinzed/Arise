@@ -20,6 +20,7 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
   it('covers every collection declared in firebase-blueprint.json', () => {
     expect(Object.keys(blueprint.firestore)).toEqual(
       expect.arrayContaining([
+        '/system/adminBootstrap',
         '/usernames/{usernameLower}',
         '/admins/{adminUid}',
         '/hunters/{hunterId}',
@@ -27,16 +28,23 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
       ])
     );
 
+    expect(rules).toContain('match /system/adminBootstrap');
     expect(rules).toContain('match /usernames/{usernameLower}');
     expect(rules).toContain('match /admins/{adminUid}');
     expect(rules).toContain('match /hunters/{hunterId}');
     expect(rules).toContain('match /monthlyPlans/{planId}');
   });
 
-  it('blocks email spoofing, shadow fields, client timestamp forgery, and terminal plan tampering', () => {
-    // Email spoofing guard: admin email check MUST verify email_verified == true
-    expect(rules).toContain("request.auth.token.email == 'WWJD144000@gmail.com'");
-    expect(rules).toContain('request.auth.token.email_verified == true');
+  it('enforces atomic one-time admin bootstrap lock, shadow field guards, server timestamps, and terminal plan locking', () => {
+    // Password-only traditional auth & zero email-string admin bypass
+    expect(rules).toContain("request.auth.token.firebase.sign_in_provider == 'password'");
+    expect(rules).not.toContain('WWJD144000@gmail.com');
+
+    // One-time atomic bootstrap lock via existsAfter / getAfter and immutable /system/adminBootstrap
+    expect(rules).toContain('!isAdminClaimed()');
+    expect(rules).toContain('existsAfter(/databases/$(database)/documents/system/adminBootstrap)');
+    expect(rules).toContain('existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid))');
+    expect(rules).toContain('allow update, delete: if false;');
 
     // Shadow field guard: hasOnly + affectedKeys().hasOnly()
     expect(rules).toContain('data.keys().hasOnly(');
@@ -51,10 +59,15 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
 
     // PII isolation: hunters list restricted strictly to admins
     expect(rules).toMatch(/match \/hunters\/\{hunterId\}[\s\S]*?allow list: if isAdmin\(\);/);
+
+    // Separated create-time full key guard and update-time affectedKeys allowlist
+    expect(rules).toContain('function isValidNewHunterKeys(');
+    expect(rules).toContain("affectedKeys().hasOnly(['days', 'offDays', 'updatedAt'])");
   });
 
   it('validates username and password inputs against Dirty Dozen injection/bounds payloads', () => {
     expect(validateUsernameInput('jin_woo-01')).toBeNull();
+    expect(validateUsernameInput('admin')).toBeNull();
     expect(validateUsernameInput('ab')).not.toBeNull(); // too short
     expect(validateUsernameInput('a'.repeat(40))).not.toBeNull(); // too long
     expect(validateUsernameInput('../admin')).not.toBeNull(); // path traversal chars

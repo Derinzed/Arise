@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Keep elbows angled slightly inward instead of flaring wide.',
     'Push back up and return your head through your arms at the top.',
   ],
-  goalTags: ['build_strength', 'gain_muscle', 'improve_mobility'],
+  goalTags: ['build_strength', 'gain_muscle', 'physical_appearance', 'improve_mobility'],
   videoGuide: {
     youtubeId: 'sposDXWEB0A',
     title: 'Pike Push-Up Technique Breakdown',

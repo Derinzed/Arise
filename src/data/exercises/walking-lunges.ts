@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Drive through your front heel to bring your trail foot forward into the next step.',
     'Count total steps across both legs evenly.',
   ],
-  goalTags: ['lose_weight', 'improve_mobility', 'general_fitness', 'build_endurance'],
+  goalTags: ['lose_weight', 'physical_appearance', 'improve_mobility', 'general_fitness', 'build_endurance'],
   videoGuide: {
     youtubeId: 'L8fvypPrzzs',
     title: 'How To Do Walking Lunges Properly',

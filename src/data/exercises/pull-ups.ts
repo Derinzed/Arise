@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Pull your chest smoothly toward the bar until your chin clears cleanly.',
     'Lower under full control to a dead hang without swinging your legs.',
   ],
-  goalTags: ['build_strength', 'gain_muscle', 'general_fitness'],
+  goalTags: ['build_strength', 'gain_muscle', 'physical_appearance', 'general_fitness'],
   videoGuide: {
     youtubeId: 'eGo4IYlbE5g',
     title: 'How To Do A Proper Pull-Up',

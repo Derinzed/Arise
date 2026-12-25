@@ -23,7 +23,7 @@ const exercise: ExerciseDefinition = {
     'Lower your chest to 1 inch above the floor with elbows angled ~45 degrees.',
     'Press back up explosively without letting your lower back sag.',
   ],
-  goalTags: ['build_strength', 'gain_muscle', 'general_fitness', 'build_endurance'],
+  goalTags: ['build_strength', 'gain_muscle', 'physical_appearance', 'general_fitness', 'build_endurance'],
   videoGuide: {
     youtubeId: 'IODxDxX7oi4',
     title: 'How To Do A Proper Push-Up',
