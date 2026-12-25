@@ -14,9 +14,90 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { createInitialHunterProfile, hydrateHunterProfile } from '../lib/profileMigration';
-import type { AdminRecord, HunterProfile, MonthlyPlan } from '../types/arise';
+import type {
+  AdminRecord,
+  DungeonProgress,
+  HunterProfile,
+  MonthlyPlan,
+  SavedDungeonGate,
+  SavedGateActiveRun,
+} from '../types/arise';
 import { db } from './config';
 import { handleFirestoreError, OperationType } from './errors';
+
+function clampInt(val: unknown, min: number, max: number, fallback = min): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(val)));
+}
+
+function sanitizeStringList(arr: unknown, maxLen: number): string[] {
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 64)
+    .slice(0, maxLen);
+}
+
+/**
+ * Strictly strips any unknown keys and enforces numeric/array bounds matching
+ * firestore.rules `isValidDungeonMap` so saving gate clears can never fail validation.
+ */
+export function sanitizeDungeonProgressForFirestore(d: DungeonProgress): DungeonProgress {
+  const sanitized: DungeonProgress = {
+    gold: clampInt(d.gold, 0, 100_000_000, 0),
+    highestGateCleared: clampInt(d.highestGateCleared, 0, 10_000, 0),
+    totalMonstersSlain: clampInt(d.totalMonstersSlain, 0, 1_000_000, 0),
+    totalRuns: clampInt(d.totalRuns, 0, 1_000_000, 0),
+    healthPotions: clampInt(d.healthPotions, 0, 999, 0),
+    greaterHealthPotions: clampInt(d.greaterHealthPotions, 0, 999, 0),
+    staminaPotions: clampInt(d.staminaPotions, 0, 999, 0),
+    ownedShopItemIds: Array.from(new Set(sanitizeStringList(d.ownedShopItemIds, 100))),
+    equippedShopWeaponId:
+      typeof d.equippedShopWeaponId === 'string' ? d.equippedShopWeaponId.slice(0, 64) : '',
+    equippedShopArmorId:
+      typeof d.equippedShopArmorId === 'string' ? d.equippedShopArmorId.slice(0, 64) : '',
+    equippedAccessoryId:
+      typeof d.equippedAccessoryId === 'string' ? d.equippedAccessoryId.slice(0, 64) : '',
+    equippedExplorationAbilityIds: sanitizeStringList(d.equippedExplorationAbilityIds, 4),
+    equippedCombatAbilityIds: sanitizeStringList(d.equippedCombatAbilityIds, 4),
+  };
+  return sanitized;
+}
+
+function sanitizeActiveRunForFirestore(run: SavedGateActiveRun | null): SavedGateActiveRun | null {
+  if (!run) return null;
+  const tiles = Array.isArray(run.tiles)
+    ? run.tiles.slice(0, 25).map((t) => ({
+        id: String(t.id ?? '').slice(0, 64),
+        x: clampInt(t.x, 0, 10, 0),
+        y: clampInt(t.y, 0, 10, 0),
+        visited: Boolean(t.visited),
+        revealed: Boolean(t.revealed),
+        clearedChallengeIds: sanitizeStringList(t.clearedChallengeIds, 8),
+      }))
+    : [];
+  if (tiles.length === 0) return null;
+  return {
+    playerPos: {
+      x: clampInt(run.playerPos?.x, 0, 10, 2),
+      y: clampInt(run.playerPos?.y, 0, 10, 2),
+    },
+    playerHp: clampInt(run.playerHp, 0, 1_000_000, 1),
+    playerStamina: {
+      str: clampInt(run.playerStamina?.str, 0, 100_000, 0),
+      agi: clampInt(run.playerStamina?.agi, 0, 100_000, 0),
+      vit: clampInt(run.playerStamina?.vit, 0, 100_000, 0),
+      end: clampInt(run.playerStamina?.end, 0, 100_000, 0),
+    },
+    goldCollected: clampInt(run.goldCollected, 0, 10_000_000, 0),
+    monstersSlain: clampInt(run.monstersSlain, 0, 10_000, 0),
+    challengesCleared: clampInt(run.challengesCleared, 0, 10_000, 0),
+    turnsElapsed: clampInt(run.turnsElapsed, 0, 100_000, 0),
+    healthPotions: clampInt(run.healthPotions, 0, 999, 0),
+    greaterHealthPotions: clampInt(run.greaterHealthPotions, 0, 999, 0),
+    staminaPotions: clampInt(run.staminaPotions, 0, 999, 0),
+    tiles,
+  };
+}
 
 /**
  * Safely retrieves a hunter's profile without ever overwriting existing user data.
@@ -116,6 +197,8 @@ export async function updateHunterProfileFields(
         cleanUpdates[k] = Array.from(
           new Set(v.filter((g): g is string => typeof g === 'string' && g.length > 0 && g.length <= 64))
         ).slice(0, 8);
+      } else if (k === 'dungeon' && v && typeof v === 'object') {
+        cleanUpdates[k] = sanitizeDungeonProgressForFirestore(v as DungeonProgress);
       } else {
         cleanUpdates[k] = v;
       }
@@ -270,6 +353,114 @@ export async function completeMonthlyPlan(
       status: 'completed',
       weeklyFeedback,
       feedbackNote: feedbackNote.slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ---------------------------------------------------------
+// Per-User Saved Dungeon Gates (/hunters/{hunterId}/gates/{gateId})
+// ---------------------------------------------------------
+export async function listSavedDungeonGates(hunterId: string): Promise<SavedDungeonGate[]> {
+  const path = `hunters/${hunterId}/gates`;
+  try {
+    const q = query(
+      collection(db, 'hunters', hunterId, 'gates'),
+      where('hunterId', '==', hunterId),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as SavedDungeonGate)
+      .sort((a, b) => a.depth - b.depth);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * Atomically persists a newly entered Gate (with its immutable random seed) for this user,
+ * or returns the existing saved gate if the user has entered it before.
+ */
+export async function ensureSavedDungeonGate(
+  gate: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>
+): Promise<SavedDungeonGate> {
+  const path = `hunters/${gate.hunterId}/gates/${gate.id}`;
+  const ref = doc(db, 'hunters', gate.hunterId, 'gates', gate.id);
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists()) {
+        return snap.data() as SavedDungeonGate;
+      }
+      const cleanGate: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'> = {
+        id: gate.id,
+        hunterId: gate.hunterId,
+        depth: clampInt(gate.depth, 1, 10_000, 1),
+        seed: clampInt(gate.seed, 1, 2_147_483_646, 1),
+        gateRank: gate.gateRank,
+        realmName: gate.realmName.slice(0, 80),
+        bossName: gate.bossName.slice(0, 80),
+        tileCount: clampInt(gate.tileCount, 1, 25, 8),
+        cleared: Boolean(gate.cleared),
+        clearCount: clampInt(gate.clearCount, 0, 100_000, 0),
+        bestTurns: clampInt(gate.bestTurns, 0, 100_000, 0),
+        lastEnteredAtIso: gate.lastEnteredAtIso.slice(0, 40),
+        lastClearedAtIso: gate.lastClearedAtIso.slice(0, 40),
+        activeRun: sanitizeActiveRunForFirestore(gate.activeRun),
+      };
+      tx.set(ref, {
+        ...cleanGate,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return cleanGate;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateSavedGateActiveRun(
+  hunterId: string,
+  gateId: string,
+  activeRun: SavedGateActiveRun | null,
+  lastEnteredAtIso?: string
+): Promise<void> {
+  const path = `hunters/${hunterId}/gates/${gateId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      activeRun: sanitizeActiveRunForFirestore(activeRun),
+      updatedAt: serverTimestamp(),
+    };
+    if (lastEnteredAtIso !== undefined) {
+      payload.lastEnteredAtIso = lastEnteredAtIso.slice(0, 40);
+    }
+    await updateDoc(doc(db, 'hunters', hunterId, 'gates', gateId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function recordSavedGateClear(
+  hunterId: string,
+  gateId: string,
+  params: {
+    clearCount: number;
+    bestTurns: number;
+    lastClearedAtIso: string;
+  }
+): Promise<void> {
+  const path = `hunters/${hunterId}/gates/${gateId}`;
+  try {
+    await updateDoc(doc(db, 'hunters', hunterId, 'gates', gateId), {
+      cleared: true,
+      clearCount: clampInt(params.clearCount, 1, 100_000, 1),
+      bestTurns: clampInt(params.bestTurns, 0, 100_000, 0),
+      lastClearedAtIso: params.lastClearedAtIso.slice(0, 40),
+      activeRun: null,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

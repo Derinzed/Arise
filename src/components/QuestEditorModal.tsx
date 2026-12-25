@@ -2,6 +2,12 @@ import React, { useMemo, useState } from 'react';
 import { AlertCircle, Plus, Search, Trash2, X } from 'lucide-react';
 import { EXERCISE_BY_ID, EXERCISE_LIBRARY } from '../data/exercises';
 import {
+  fromDisplayTarget,
+  getExerciseEditorStep,
+  getExerciseUnitLabel,
+  toDisplayTarget,
+} from '../lib/unitUtils';
+import {
   calculateExerciseTarget,
   isExerciseAllowedForEquipment,
 } from '../lib/workoutGenerator';
@@ -58,13 +64,14 @@ export const QuestEditorModal: React.FC<Props> = ({
     setDraft((prev) => prev.filter((item) => item.exerciseId !== exerciseId));
   };
 
-  const handleTargetChange = (exerciseId: string, nextVal: number) => {
+  const handleTargetChange = (exerciseId: string, nextDisplayVal: number) => {
     const def = EXERCISE_BY_ID[exerciseId];
-    if (!def || Number.isNaN(nextVal)) return;
+    if (!def || Number.isNaN(nextDisplayVal)) return;
+    const canonicalVal = fromDisplayTarget(nextDisplayVal, def.metricType, profile.unitSystem);
     setDraft((prev) =>
       prev.map((item) => {
         if (item.exerciseId !== exerciseId) return item;
-        const clamped = Math.max(def.minTarget, Math.min(def.maxTarget, nextVal));
+        const clamped = Math.max(def.minTarget, Math.min(def.maxTarget, canonicalVal));
         return {
           ...item,
           target: clamped,
@@ -149,6 +156,23 @@ export const QuestEditorModal: React.FC<Props> = ({
                 const def = EXERCISE_BY_ID[item.exerciseId];
                 if (!def) return null;
                 const isLast = draft.length <= 1;
+                const unitLabel = getExerciseUnitLabel(def, profile.unitSystem);
+                const displayTarget = toDisplayTarget(
+                  item.target,
+                  def.metricType,
+                  profile.unitSystem
+                );
+                const displayMin = toDisplayTarget(
+                  def.minTarget,
+                  def.metricType,
+                  profile.unitSystem
+                );
+                const displayMax = toDisplayTarget(
+                  def.maxTarget,
+                  def.metricType,
+                  profile.unitSystem
+                );
+                const editorStep = getExerciseEditorStep(def.metricType, profile.unitSystem);
                 return (
                   <div
                     key={item.exerciseId}
@@ -162,16 +186,16 @@ export const QuestEditorModal: React.FC<Props> = ({
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <input
-                        aria-label={`Target ${def.unitLabel} for ${def.name}`}
+                        aria-label={`Target ${unitLabel} for ${def.name}`}
                         type="number"
-                        step={def.metricType === 'km' ? 0.5 : def.metricType === 'seconds' ? 5 : 1}
-                        min={def.minTarget}
-                        max={def.maxTarget}
-                        value={item.target}
+                        step={editorStep}
+                        min={displayMin}
+                        max={displayMax}
+                        value={displayTarget}
                         onChange={(e) => handleTargetChange(item.exerciseId, Number(e.target.value))}
                         className="w-20 min-h-[40px] px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-right font-mono tabular-nums text-sm text-sky-200 focus:border-sky-400 focus:outline-none"
                       />
-                      <span className="text-xs text-slate-400 w-8">{def.unitLabel}</span>
+                      <span className="text-xs text-slate-400 w-8">{unitLabel}</span>
                       <button
                         type="button"
                         disabled={isLast}

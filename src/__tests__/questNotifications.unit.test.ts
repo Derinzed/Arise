@@ -88,10 +88,15 @@ describe('System Daily Quest Notifications', () => {
   });
 
   it('formats daily quest requirements clearly for native device notifications', () => {
-    const summary = formatQuestRequirementsSummary(makeTrainingDay());
-    expect(summary).toContain('Push-Ups (30 reps)');
-    expect(summary).toContain('Brisk Walking (2 km)');
-    expect(summary).toContain('midnight');
+    const metricSummary = formatQuestRequirementsSummary(makeTrainingDay(), 'metric');
+    expect(metricSummary).toContain('Push-Ups (30 reps)');
+    expect(metricSummary).toContain('Brisk Walking (2 km)');
+    expect(metricSummary).toContain('midnight');
+
+    const imperialSummary = formatQuestRequirementsSummary(makeTrainingDay(), 'imperial');
+    expect(imperialSummary).toContain('Push-Ups (30 reps)');
+    expect(imperialSummary).toContain('Brisk Walking (1.2 mi)');
+    expect(imperialSummary).toContain('midnight');
   });
 
   it('computes accurate countdown time until local midnight', () => {

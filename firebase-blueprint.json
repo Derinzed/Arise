@@ -307,6 +307,94 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SavedDungeonGate": {
+      "title": "SavedDungeonGate",
+      "description": "A per-user saved procedural dungeon gate storing its immutable RNG seed, clear history, and optional in-progress run snapshot so hunters can resume or re-enter previously entered gates.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hunterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "depth": {
+          "type": "number"
+        },
+        "seed": {
+          "type": "number"
+        },
+        "gateRank": {
+          "type": "string",
+          "enum": ["E", "D", "C", "B", "A", "S"]
+        },
+        "realmName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "bossName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "tileCount": {
+          "type": "number"
+        },
+        "cleared": {
+          "type": "boolean"
+        },
+        "clearCount": {
+          "type": "number"
+        },
+        "bestTurns": {
+          "type": "number"
+        },
+        "lastEnteredAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "lastClearedAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "activeRun": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "hunterId",
+        "depth",
+        "seed",
+        "gateRank",
+        "realmName",
+        "bossName",
+        "tileCount",
+        "cleared",
+        "clearCount",
+        "bestTurns",
+        "lastEnteredAtIso",
+        "lastClearedAtIso",
+        "activeRun",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -329,6 +417,10 @@
     "/hunters/{hunterId}/monthlyPlans/{planId}": {
       "schema": { "$ref": "#/entities/MonthlyPlan" },
       "description": "Monthly workout schedule subcollection belonging to a specific hunter."
+    },
+    "/hunters/{hunterId}/gates/{gateId}": {
+      "schema": { "$ref": "#/entities/SavedDungeonGate" },
+      "description": "Per-user saved dungeon gates storing each gate's immutable random seed, clear history, and active run snapshot."
     }
   }
 }

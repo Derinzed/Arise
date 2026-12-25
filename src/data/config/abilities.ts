@@ -15,7 +15,7 @@ export interface DungeonAbility {
   checkPowerMultiplier?: number;
   bonusGoldOnSuccess?: number;
   healPercentOnSuccess?: number;
-  staminaGainOnSuccess?: number;
+  staminaGainOnSuccess?: number; // Restores other attribute stamina pools on success
   revealBonus?: boolean;
   // Combat tuning
   damageMultiplier?: number;
@@ -24,15 +24,42 @@ export interface DungeonAbility {
   damageReduction?: number; // 0..1 for next incoming enemy hit
   dodgeBonus?: number; // 0..1 for next incoming enemy hit
   healPercent?: number; // 0..1 of max HP
-  staminaRestore?: number;
+  staminaRestore?: number; // Restores other attribute stamina pools
   weakenEnemyPercent?: number; // 0..1 for 1 turn
 }
 
-export const STAT_LABELS: Record<AbilityStat, { abbr: string; name: string; colorClass: string }> = {
-  str: { abbr: 'STR', name: 'Strength', colorClass: 'text-rose-300' },
-  agi: { abbr: 'AGI', name: 'Agility', colorClass: 'text-cyan-300' },
-  vit: { abbr: 'VIT', name: 'Vitality', colorClass: 'text-emerald-300' },
-  end: { abbr: 'END', name: 'Endurance', colorClass: 'text-amber-300' },
+export const STAT_LABELS: Record<
+  AbilityStat,
+  { abbr: string; name: string; colorClass: string; barClass: string; borderClass: string }
+> = {
+  str: {
+    abbr: 'STR',
+    name: 'Strength',
+    colorClass: 'text-rose-300',
+    barClass: 'bg-rose-400',
+    borderClass: 'border-rose-400/35',
+  },
+  agi: {
+    abbr: 'AGI',
+    name: 'Agility',
+    colorClass: 'text-cyan-300',
+    barClass: 'bg-cyan-400',
+    borderClass: 'border-cyan-400/35',
+  },
+  vit: {
+    abbr: 'VIT',
+    name: 'Vitality',
+    colorClass: 'text-emerald-300',
+    barClass: 'bg-emerald-400',
+    borderClass: 'border-emerald-400/35',
+  },
+  end: {
+    abbr: 'END',
+    name: 'Endurance',
+    colorClass: 'text-amber-300',
+    barClass: 'bg-amber-400',
+    borderClass: 'border-amber-400/35',
+  },
 };
 
 export const EXPLORATION_ABILITIES: DungeonAbility[] = [
@@ -43,7 +70,7 @@ export const EXPLORATION_ABILITIES: DungeonAbility[] = [
     category: 'exploration',
     stat: 'str',
     unlockLevel: 1,
-    staminaCost: 6,
+    staminaCost: 12,
     description: 'Shatter gate rubble and pry sealed chests using raw Strength.',
     checkPowerMultiplier: 1.0,
     bonusGoldOnSuccess: 4,
@@ -54,7 +81,7 @@ export const EXPLORATION_ABILITIES: DungeonAbility[] = [
     category: 'exploration',
     stat: 'str',
     unlockLevel: 4,
-    staminaCost: 10,
+    staminaCost: 16,
     description: 'Crush reinforced stone doors with enhanced Strength and salvage extra Gold.',
     checkPowerMultiplier: 1.25,
     bonusGoldOnSuccess: 16,
@@ -65,7 +92,7 @@ export const EXPLORATION_ABILITIES: DungeonAbility[] = [
     category: 'exploration',
     stat: 'str',
     unlockLevel: 9,
-    staminaCost: 14,
+    staminaCost: 20,
     description: 'Demolish heavy obsidian obstructions with overwhelming Strength.',
     checkPowerMultiplier: 1.52,
     bonusGoldOnSuccess: 32,
@@ -78,7 +105,7 @@ export const EXPLORATION_ABILITIES: DungeonAbility[] = [
     category: 'exploration',
     stat: 'agi',
     unlockLevel: 1,
-    staminaCost: 6,
+    staminaCost: 12,
     description: 'Weave past rune traps and dart across collapsing ledges with Agility.',
     checkPowerMultiplier: 1.0,
   },
@@ -88,7 +115,7 @@ export const EXPLORATION_ABILITIES: DungeonAbility[] = [
     category: 'exploration',
     stat: 'agi',
     unlockLevel: 5,
-    staminaCost: 10,
+    staminaCost: 16,
     description: 'Slip through high-speed mana snares and scout nearby hidden rooms.',
     checkPowerMultiplier: 1.26,
     bonusGoldOnSuccess: 12,
@@ -100,7 +127,7 @@ export const EXPLORATION_ABILITIES: DungeonAbility[] = [
     category: 'exploration',
     stat: 'agi',
     unlockLevel: 10,
-    staminaCost: 14,
+    staminaCost: 20,
     description: 'Phase cleanly past lethal Gate traps with elite Agility and treasure sense.',
     checkPowerMultiplier: 1.55,
     bonusGoldOnSuccess: 28,
@@ -114,7 +141,7 @@ export const EXPLORATION_ABILITIES: DungeonAbility[] = [
     category: 'exploration',
     stat: 'vit',
     unlockLevel: 1,
-    staminaCost: 6,
+    staminaCost: 12,
     description: 'Endure dungeon miasma and curse wards using Vitality, restoring slight HP.',
     checkPowerMultiplier: 1.0,
     healPercentOnSuccess: 0.08,
@@ -125,7 +152,7 @@ export const EXPLORATION_ABILITIES: DungeonAbility[] = [
     category: 'exploration',
     stat: 'vit',
     unlockLevel: 4,
-    staminaCost: 10,
+    staminaCost: 16,
     description: 'Neutralize dense poison fog with fortified Vitality and recover 15% HP.',
     checkPowerMultiplier: 1.25,
     healPercentOnSuccess: 0.15,
@@ -136,23 +163,24 @@ export const EXPLORATION_ABILITIES: DungeonAbility[] = [
     category: 'exploration',
     stat: 'vit',
     unlockLevel: 11,
-    staminaCost: 14,
+    staminaCost: 20,
     description: 'Absorb abyssal hazards unscathed and restore 24% Max HP on success.',
     checkPowerMultiplier: 1.52,
     healPercentOnSuccess: 0.24,
   },
 
-  // END Exploration
+  // END Exploration (spends END stamina to rally STR/AGI/VIT stamina on success)
   {
     id: 'exp_end_1',
     name: 'Steady Pace',
     category: 'exploration',
     stat: 'end',
     unlockLevel: 1,
-    staminaCost: 4,
-    description: 'Push through mana currents and long corridor trials while recovering Stamina.',
+    staminaCost: 10,
+    description:
+      'Channel Endurance to conquer corridor trials and rally +12 STR/AGI/VIT Stamina on success.',
     checkPowerMultiplier: 1.0,
-    staminaGainOnSuccess: 14,
+    staminaGainOnSuccess: 12,
   },
   {
     id: 'exp_end_2',
@@ -160,10 +188,11 @@ export const EXPLORATION_ABILITIES: DungeonAbility[] = [
     category: 'exploration',
     stat: 'end',
     unlockLevel: 6,
-    staminaCost: 6,
-    description: 'Outlast grueling Gate pressure zones with boosted Endurance and +22 Stamina.',
+    staminaCost: 14,
+    description:
+      'Outlast grueling Gate pressure zones with boosted Endurance and rally +18 STR/AGI/VIT Stamina.',
     checkPowerMultiplier: 1.26,
-    staminaGainOnSuccess: 22,
+    staminaGainOnSuccess: 18,
   },
   {
     id: 'exp_end_3',
@@ -171,10 +200,11 @@ export const EXPLORATION_ABILITIES: DungeonAbility[] = [
     category: 'exploration',
     stat: 'end',
     unlockLevel: 12,
-    staminaCost: 8,
-    description: 'Conquer extreme stamina trials effortlessly and surge +34 Stamina.',
+    staminaCost: 18,
+    description:
+      'Conquer extreme stamina trials effortlessly and surge +26 STR/AGI/VIT Stamina on success.',
     checkPowerMultiplier: 1.55,
-    staminaGainOnSuccess: 34,
+    staminaGainOnSuccess: 26,
   },
 ];
 
@@ -186,11 +216,10 @@ export const COMBAT_ABILITIES: DungeonAbility[] = [
     category: 'combat',
     stat: 'str',
     unlockLevel: 1,
-    staminaCost: 0,
-    description: 'Reliable Strength-scaled melee strike that restores +4 Stamina.',
-    damageMultiplier: 1.0,
-    armorPierce: 0.1,
-    staminaRestore: 4,
+    staminaCost: 8,
+    description: 'Forceful Strength-scaled melee strike piercing 12% enemy defense.',
+    damageMultiplier: 1.08,
+    armorPierce: 0.12,
   },
   {
     id: 'cmb_str_2',
@@ -198,9 +227,9 @@ export const COMBAT_ABILITIES: DungeonAbility[] = [
     category: 'combat',
     stat: 'str',
     unlockLevel: 3,
-    staminaCost: 14,
+    staminaCost: 16,
     description: 'Ferocious Strength cleave that pierces 35% of enemy armor.',
-    damageMultiplier: 1.5,
+    damageMultiplier: 1.55,
     armorPierce: 0.35,
   },
   {
@@ -209,9 +238,9 @@ export const COMBAT_ABILITIES: DungeonAbility[] = [
     category: 'combat',
     stat: 'str',
     unlockLevel: 8,
-    staminaCost: 22,
-    description: 'Colossal Strength impact dealing 2.1x damage with 50% armor pierce.',
-    damageMultiplier: 2.1,
+    staminaCost: 24,
+    description: 'Colossal Strength impact dealing 2.15x damage with 50% armor pierce.',
+    damageMultiplier: 2.15,
     armorPierce: 0.5,
   },
 
@@ -222,11 +251,11 @@ export const COMBAT_ABILITIES: DungeonAbility[] = [
     category: 'combat',
     stat: 'agi',
     unlockLevel: 1,
-    staminaCost: 6,
-    description: 'Precision Agility strike with +18% critical hit chance.',
-    damageMultiplier: 0.98,
-    critBonus: 0.18,
-    dodgeBonus: 0.08,
+    staminaCost: 9,
+    description: 'Precision Agility strike with +20% critical hit chance and +10% dodge.',
+    damageMultiplier: 1.0,
+    critBonus: 0.2,
+    dodgeBonus: 0.1,
   },
   {
     id: 'cmb_agi_2',
@@ -234,10 +263,10 @@ export const COMBAT_ABILITIES: DungeonAbility[] = [
     category: 'combat',
     stat: 'agi',
     unlockLevel: 5,
-    staminaCost: 15,
-    description: 'Twin Agility slashes with +30% crit chance and heightened evasion.',
-    damageMultiplier: 1.38,
-    critBonus: 0.3,
+    staminaCost: 16,
+    description: 'Twin Agility slashes with +32% crit chance and heightened evasion.',
+    damageMultiplier: 1.4,
+    critBonus: 0.32,
     dodgeBonus: 0.22,
   },
   {
@@ -246,10 +275,10 @@ export const COMBAT_ABILITIES: DungeonAbility[] = [
     category: 'combat',
     stat: 'agi',
     unlockLevel: 10,
-    staminaCost: 22,
-    description: 'Blistering multi-hit Agility assault with +42% crit and +32% dodge.',
-    damageMultiplier: 1.88,
-    critBonus: 0.42,
+    staminaCost: 24,
+    description: 'Blistering multi-hit Agility assault with +44% crit and +32% dodge.',
+    damageMultiplier: 1.9,
+    critBonus: 0.44,
     dodgeBonus: 0.32,
   },
 
@@ -260,12 +289,11 @@ export const COMBAT_ABILITIES: DungeonAbility[] = [
     category: 'combat',
     stat: 'vit',
     unlockLevel: 1,
-    staminaCost: 0,
-    description: 'Brace with Vitality to halve incoming damage, bash the foe, and heal 7% HP.',
-    damageMultiplier: 0.55,
+    staminaCost: 8,
+    description: 'Brace with Vitality to halve incoming damage, bash the foe, and heal 8% HP.',
+    damageMultiplier: 0.6,
     damageReduction: 0.5,
-    healPercent: 0.07,
-    staminaRestore: 6,
+    healPercent: 0.08,
   },
   {
     id: 'cmb_vit_2',
@@ -273,11 +301,11 @@ export const COMBAT_ABILITIES: DungeonAbility[] = [
     category: 'combat',
     stat: 'vit',
     unlockLevel: 4,
-    staminaCost: 12,
-    description: 'Vitality strike that absorbs 15% Max HP and softens incoming hits by 30%.',
-    damageMultiplier: 1.12,
+    staminaCost: 15,
+    description: 'Vitality strike that absorbs 16% Max HP and softens incoming hits by 30%.',
+    damageMultiplier: 1.15,
     damageReduction: 0.3,
-    healPercent: 0.15,
+    healPercent: 0.16,
   },
   {
     id: 'cmb_vit_3',
@@ -285,24 +313,25 @@ export const COMBAT_ABILITIES: DungeonAbility[] = [
     category: 'combat',
     stat: 'vit',
     unlockLevel: 9,
-    staminaCost: 20,
-    description: 'Fortify for 60% damage reduction, heal 22% HP, and unleash a VIT shockwave.',
-    damageMultiplier: 1.48,
+    staminaCost: 22,
+    description: 'Fortify for 60% damage reduction, heal 24% HP, and unleash a VIT shockwave.',
+    damageMultiplier: 1.5,
     damageReduction: 0.6,
-    healPercent: 0.22,
+    healPercent: 0.24,
   },
 
-  // END Combat
+  // END Combat (spends END stamina to rally STR/AGI/VIT stamina pools)
   {
     id: 'cmb_end_1',
     name: 'Second Wind',
     category: 'combat',
     stat: 'end',
     unlockLevel: 1,
-    staminaCost: 0,
-    description: 'Channel Endurance to strike lightly while recovering +22 Stamina.',
-    damageMultiplier: 0.68,
-    staminaRestore: 22,
+    staminaCost: 8,
+    description:
+      'Channel Endurance to strike and rally +14 Stamina to your STR, AGI, and VIT bars.',
+    damageMultiplier: 0.72,
+    staminaRestore: 14,
   },
   {
     id: 'cmb_end_2',
@@ -310,10 +339,11 @@ export const COMBAT_ABILITIES: DungeonAbility[] = [
     category: 'combat',
     stat: 'end',
     unlockLevel: 6,
-    staminaCost: 0,
-    description: 'Sustained Endurance combo restoring +16 Stamina and weakening enemy ATK by 20%.',
-    damageMultiplier: 1.24,
-    staminaRestore: 16,
+    staminaCost: 12,
+    description:
+      'Sustained Endurance combo rallying +18 STR/AGI/VIT Stamina and weakening enemy ATK by 20%.',
+    damageMultiplier: 1.25,
+    staminaRestore: 18,
     weakenEnemyPercent: 0.2,
   },
   {
@@ -322,10 +352,11 @@ export const COMBAT_ABILITIES: DungeonAbility[] = [
     category: 'combat',
     stat: 'end',
     unlockLevel: 12,
-    staminaCost: 0,
-    description: 'Unstoppable Endurance surge dealing 1.72x damage, +28 Stamina, and -30% enemy ATK.',
-    damageMultiplier: 1.72,
-    staminaRestore: 28,
+    staminaCost: 16,
+    description:
+      'Unstoppable Endurance surge dealing 1.75x damage, rallying +24 STR/AGI/VIT Stamina, and -30% enemy ATK.',
+    damageMultiplier: 1.75,
+    staminaRestore: 24,
     weakenEnemyPercent: 0.3,
   },
 ];

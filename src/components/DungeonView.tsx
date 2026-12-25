@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  BookmarkCheck,
   CheckCircle2,
   Coins,
   Compass,
@@ -8,6 +10,9 @@ import {
   Heart,
   Lock,
   Package,
+  PauseCircle,
+  RefreshCw,
+  RotateCcw,
   Shield,
   ShoppingBag,
   Skull,
@@ -17,6 +22,7 @@ import {
   Unlock,
   Volume2,
   VolumeX,
+  Wind,
   Zap,
 } from 'lucide-react';
 import {
@@ -35,44 +41,74 @@ import {
   attemptExplorationChallenge,
   canLeaveCurrentTile,
   computePlayerCombatStats,
+  createSavedGateRecord,
   type DungeonEventType,
   type DungeonRunState,
   equipDungeonAbility,
   equipOwnedShopItem,
   estimateExplorationChance,
   executeCombatAbilityTurn,
+  executeCombatCatchBreath,
+  extractSavedGateActiveRun,
   generateDungeonRun,
   getActiveCombatChallenge,
+  getAttributeStaminaState,
   getCurrentTile,
   getNormalizedDungeonProgress,
+  isAnyStaminaBelowMax,
   moveToAdjacentTile,
   purchaseDungeonShopItem,
+  restInDungeonChamber,
   startTileCombat,
   type TileChallenge,
   useDungeonPotion,
 } from '../lib/dungeonEngine';
-import type { DungeonProgress, HunterProfile, HunterStats } from '../types/arise';
+import type {
+  DungeonProgress,
+  HunterProfile,
+  HunterStats,
+  SavedDungeonGate,
+  SavedGateActiveRun,
+} from '../types/arise';
 import { HunterAvatar } from './HunterAvatar';
 
 interface Props {
   profile: HunterProfile;
+  savedGates: Record<number, SavedDungeonGate>;
   busy: boolean;
   onSaveDungeonProgress: (next: DungeonProgress, toastMessage?: string) => Promise<void>;
+  onEnsureSavedGate: (
+    initialGate: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>
+  ) => Promise<SavedDungeonGate>;
+  onSaveGateActiveRun: (
+    depth: number,
+    activeRun: SavedGateActiveRun | null,
+    lastEnteredAtIso?: string
+  ) => Promise<void>;
+  onCompleteGateRun: (params: {
+    nextDungeon: DungeonProgress;
+    depth: number;
+    victory: boolean;
+    turnsElapsed: number;
+    fallbackGateRecord: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>;
+    toastMessage: string;
+  }) => Promise<void>;
   onOpenArmory: () => void;
 }
 
 type HubTab = 'gates' | 'abilities' | 'store' | 'loadout';
+type RunSaveState = 'idle' | 'saving' | 'saved' | 'error';
 
 const STAT_ORDER: AbilityStat[] = ['str', 'agi', 'vit', 'end'];
 
-function formatStatBonusInline(bonus?: Partial<HunterStats>): string {
-  if (!bonus) return '';
-  const parts: string[] = [];
-  if (bonus.str) parts.push(`+${bonus.str} STR`);
-  if (bonus.agi) parts.push(`+${bonus.agi} AGI`);
-  if (bonus.vit) parts.push(`+${bonus.vit} VIT`);
-  if (bonus.end) parts.push(`+${bonus.end} END`);
-  return parts.join(' · ');
+function getStatBonusEntries(
+  bonus?: Partial<HunterStats>
+): Array<{ key: AbilityStat; value: number }> {
+  if (!bonus) return [];
+  return STAT_ORDER.filter((k) => (bonus[k] ?? 0) > 0).map((k) => ({
+    key: k,
+    value: bonus[k] ?? 0,
+  }));
 }
 
 function summarizeCombatAbility(ab: DungeonAbility): string {
@@ -83,7 +119,7 @@ function summarizeCombatAbility(ab: DungeonAbility): string {
   if (ab.damageReduction) parts.push(`${Math.round(ab.damageReduction * 100)}% Guard`);
   if (ab.dodgeBonus) parts.push(`+${Math.round(ab.dodgeBonus * 100)}% Dodge`);
   if (ab.healPercent) parts.push(`+${Math.round(ab.healPercent * 100)}% HP`);
-  if (ab.staminaRestore) parts.push(`+${ab.staminaRestore} STA`);
+  if (ab.staminaRestore) parts.push(`+${ab.staminaRestore} STR/AGI/VIT STA`);
   if (ab.weakenEnemyPercent) parts.push(`-${Math.round(ab.weakenEnemyPercent * 100)}% Enemy ATK`);
   return parts.join(' · ');
 }
@@ -95,15 +131,19 @@ function summarizeExplorationAbility(ab: DungeonAbility): string {
   }
   if (ab.bonusGoldOnSuccess) parts.push(`+${ab.bonusGoldOnSuccess}g Bonus`);
   if (ab.healPercentOnSuccess) parts.push(`+${Math.round(ab.healPercentOnSuccess * 100)}% HP`);
-  if (ab.staminaGainOnSuccess) parts.push(`+${ab.staminaGainOnSuccess} STA`);
+  if (ab.staminaGainOnSuccess) parts.push(`+${ab.staminaGainOnSuccess} STR/AGI/VIT STA`);
   if (ab.revealBonus) parts.push('Scouts Tile');
   return parts.join(' · ');
 }
 
 export const DungeonView: React.FC<Props> = ({
   profile,
+  savedGates,
   busy,
   onSaveDungeonProgress,
+  onEnsureSavedGate,
+  onSaveGateActiveRun,
+  onCompleteGateRun,
   onOpenArmory,
 }) => {
   const dungeon = useMemo(() => getNormalizedDungeonProgress(profile), [profile]);
@@ -128,13 +168,28 @@ export const DungeonView: React.FC<Props> = ({
   const [selectedChallengeId, setSelectedChallengeId] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [hubNotice, setHubNotice] = useState('');
+  const [enteringGate, setEnteringGate] = useState(false);
+  const [runSaveState, setRunSaveState] = useState<RunSaveState>('idle');
+  const [runSaveError, setRunSaveError] = useState('');
   const committedRunRef = useRef(false);
+  const pendingOutcomeRef = useRef<DungeonProgress | null>(null);
+  const lastSavedTurnsRef = useRef<number>(-1);
 
-  const maxUnlockedDepth = dungeon.highestGateCleared + 1;
+  const maxUnlockedDepth = useMemo(() => {
+    const highestSavedCleared = Object.values(savedGates).reduce(
+      (acc, g) => (g.cleared ? Math.max(acc, g.depth) : acc),
+      0
+    );
+    return Math.max(dungeon.highestGateCleared, highestSavedCleared) + 1;
+  }, [dungeon.highestGateCleared, savedGates]);
 
   useEffect(() => {
-    setSelectedDepth((prev) => Math.min(Math.max(1, prev), maxUnlockedDepth));
-  }, [maxUnlockedDepth]);
+    setSelectedDepth((prev) => {
+      const savedDepths = Object.keys(savedGates).map(Number);
+      const maxSelectable = Math.max(maxUnlockedDepth, ...savedDepths, 1);
+      return Math.min(Math.max(1, prev), maxSelectable);
+    });
+  }, [maxUnlockedDepth, savedGates]);
 
   // Keep selectedChallengeId aligned with an uncleared challenge on the current tile
   useEffect(() => {
@@ -152,25 +207,72 @@ export const DungeonView: React.FC<Props> = ({
     setSelectedChallengeId(nextUncleared?.id ?? null);
   }, [activeRun, selectedChallengeId]);
 
-  // Persist run outcome to Firestore once when reaching victory or defeat
+  // Persist run outcome to Firestore cleanly with explicit saving/saved/retry status
+  const commitRunOutcome = useCallback(
+    async (runToCommit: DungeonRunState) => {
+      const nextProgress =
+        pendingOutcomeRef.current ?? applyDungeonRunOutcome(dungeon, runToCommit);
+      pendingOutcomeRef.current = nextProgress;
+
+      const earned =
+        runToCommit.status === 'victory'
+          ? runToCommit.goldCollected
+          : Math.floor(runToCommit.goldCollected * 0.5);
+
+      const msg =
+        runToCommit.status === 'victory'
+          ? `Gate ${runToCommit.depth} cleared! +${earned} Gold saved.`
+          : `Recalled from Gate ${runToCommit.depth}. Recovered +${earned} Gold.`;
+
+      setRunSaveState('saving');
+      setRunSaveError('');
+      try {
+        await onCompleteGateRun({
+          nextDungeon: nextProgress,
+          depth: runToCommit.depth,
+          victory: runToCommit.status === 'victory',
+          turnsElapsed: runToCommit.turnsElapsed,
+          fallbackGateRecord: createSavedGateRecord(profile.uid, runToCommit, false),
+          toastMessage: msg,
+        });
+        setRunSaveState('saved');
+        if (runToCommit.status === 'victory') {
+          setSelectedDepth(runToCommit.depth + 1);
+        }
+      } catch (err) {
+        setRunSaveState('error');
+        setRunSaveError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to save gate progress. Check your connection and retry.'
+        );
+      }
+    },
+    [dungeon, onCompleteGateRun, profile.uid]
+  );
+
   useEffect(() => {
     if (!activeRun || activeRun.status === 'exploring') return;
     if (committedRunRef.current) return;
     committedRunRef.current = true;
+    void commitRunOutcome(activeRun);
+  }, [activeRun, commitRunOutcome]);
 
-    const nextProgress = applyDungeonRunOutcome(dungeon, activeRun);
-    const earned =
-      activeRun.status === 'victory'
-        ? activeRun.goldCollected
-        : Math.floor(activeRun.goldCollected * 0.5);
+  // Debounced auto-save of in-gate snapshot so players can resume if they leave or reload
+  useEffect(() => {
+    if (!activeRun || activeRun.status !== 'exploring') return;
+    if (activeRun.turnsElapsed === lastSavedTurnsRef.current) return;
 
-    const msg =
-      activeRun.status === 'victory'
-        ? `Gate ${activeRun.depth} cleared! +${earned} Gold saved.`
-        : `Recalled from Gate ${activeRun.depth}. Recovered +${earned} Gold.`;
+    const timer = window.setTimeout(() => {
+      lastSavedTurnsRef.current = activeRun.turnsElapsed;
+      const snapshot = extractSavedGateActiveRun(activeRun);
+      void onSaveGateActiveRun(activeRun.depth, snapshot).catch((err) => {
+        console.warn('Background gate snapshot save failed:', err);
+      });
+    }, 1500);
 
-    void onSaveDungeonProgress(nextProgress, msg);
-  }, [activeRun, dungeon, onSaveDungeonProgress]);
+    return () => window.clearTimeout(timer);
+  }, [activeRun, onSaveGateActiveRun]);
 
   const playEvents = useCallback(
     (events: DungeonEventType[]) => {
@@ -196,15 +298,72 @@ export const DungeonView: React.FC<Props> = ({
   );
 
   const startGateRun = useCallback(
-    (depthToRun: number) => {
+    async (depthToRun: number, mode: 'enter' | 'resume' | 'restart' = 'enter') => {
+      if (enteringGate) return;
+      setEnteringGate(true);
+      setHubNotice('');
       committedRunRef.current = false;
-      const run = generateDungeonRun(profile, depthToRun);
-      setActiveRun(run);
-      const startTile = getCurrentTile(run);
-      setSelectedChallengeId(startTile?.challenges[0]?.id ?? null);
-      playDungeonSound('step', muted);
+      pendingOutcomeRef.current = null;
+      setRunSaveState('idle');
+      setRunSaveError('');
+
+      try {
+        const existingGate = savedGates[depthToRun];
+        let run: DungeonRunState;
+
+        if (existingGate) {
+          if (mode === 'resume' && existingGate.activeRun) {
+            run = generateDungeonRun(profile, depthToRun, {
+              seed: existingGate.seed,
+              savedRun: existingGate.activeRun,
+            });
+          } else {
+            run = generateDungeonRun(profile, depthToRun, {
+              seed: existingGate.seed,
+            });
+            const freshSnap = extractSavedGateActiveRun(run);
+            await onSaveGateActiveRun(depthToRun, freshSnap, new Date().toISOString());
+          }
+        } else {
+          // First time entering this gate: generate random layout and persist its immutable seed per user
+          const candidateRun = generateDungeonRun(profile, depthToRun);
+          const record = createSavedGateRecord(profile.uid, candidateRun, true);
+          const authoritativeGate = await onEnsureSavedGate(record);
+
+          if (authoritativeGate.seed !== candidateRun.seed) {
+            run = generateDungeonRun(profile, depthToRun, {
+              seed: authoritativeGate.seed,
+              savedRun: mode === 'resume' ? authoritativeGate.activeRun : null,
+            });
+            if (mode !== 'resume') {
+              await onSaveGateActiveRun(
+                depthToRun,
+                extractSavedGateActiveRun(run),
+                new Date().toISOString()
+              );
+            }
+          } else {
+            run = candidateRun;
+          }
+        }
+
+        lastSavedTurnsRef.current = run.turnsElapsed;
+        setActiveRun(run);
+        const startTile = getCurrentTile(run);
+        const firstUncleared = startTile?.challenges.find((c) => !c.cleared);
+        setSelectedChallengeId(firstUncleared?.id ?? null);
+        playDungeonSound('step', muted);
+      } catch (err) {
+        setHubNotice(
+          err instanceof Error
+            ? `Could not initialize saved gate: ${err.message}`
+            : 'Could not open Gate. Please try again.'
+        );
+      } finally {
+        setEnteringGate(false);
+      }
     },
-    [profile, muted]
+    [enteringGate, savedGates, profile, muted, onEnsureSavedGate, onSaveGateActiveRun]
   );
 
   const handleMoveToTile = useCallback(
@@ -231,6 +390,15 @@ export const DungeonView: React.FC<Props> = ({
     [playEvents]
   );
 
+  const handleRestInChamber = useCallback(() => {
+    setActiveRun((prev) => {
+      if (!prev || prev.status !== 'exploring') return prev;
+      const result = restInDungeonChamber(prev);
+      playEvents(result.events);
+      return result.state;
+    });
+  }, [playEvents]);
+
   const handleEngageCombat = useCallback(
     (challengeId: string) => {
       setActiveRun((prev) => {
@@ -255,6 +423,15 @@ export const DungeonView: React.FC<Props> = ({
     [playEvents]
   );
 
+  const handleCatchBreath = useCallback(() => {
+    setActiveRun((prev) => {
+      if (!prev || prev.status !== 'exploring') return prev;
+      const result = executeCombatCatchBreath(prev);
+      playEvents(result.events);
+      return result.state;
+    });
+  }, [playEvents]);
+
   const handlePotion = useCallback(
     (kind: 'health' | 'greater_health' | 'stamina') => {
       setActiveRun((prev) => {
@@ -266,6 +443,20 @@ export const DungeonView: React.FC<Props> = ({
     },
     [playEvents]
   );
+
+  const handleSaveAndPause = useCallback(async () => {
+    if (!activeRun || activeRun.status !== 'exploring') return;
+    try {
+      const snapshot = extractSavedGateActiveRun(activeRun);
+      await onSaveGateActiveRun(activeRun.depth, snapshot);
+      setHubNotice(`Gate ${activeRun.depth} progress saved. Resume anytime from the Gate Hub.`);
+      setActiveRun(null);
+    } catch (err) {
+      setHubNotice(
+        err instanceof Error ? `Failed to pause & save gate: ${err.message}` : 'Failed to save gate.'
+      );
+    }
+  }, [activeRun, onSaveGateActiveRun]);
 
   const handleRetreat = useCallback(async () => {
     if (!activeRun) return;
@@ -281,19 +472,38 @@ export const DungeonView: React.FC<Props> = ({
         greaterHealthPotions: activeRun.greaterHealthPotions,
         staminaPotions: activeRun.staminaPotions,
       };
-      await onSaveDungeonProgress(
-        nextProgress,
-        keptGold > 0 ? `Retreated safely with +${keptGold} Gold.` : 'Retreated from the Gate.'
-      );
+      try {
+        await onCompleteGateRun({
+          nextDungeon: nextProgress,
+          depth: activeRun.depth,
+          victory: false,
+          turnsElapsed: activeRun.turnsElapsed,
+          fallbackGateRecord: createSavedGateRecord(profile.uid, activeRun, false),
+          toastMessage:
+            keptGold > 0 ? `Retreated safely with +${keptGold} Gold.` : 'Retreated from the Gate.',
+        });
+      } catch (err) {
+        committedRunRef.current = false;
+        setHubNotice(
+          err instanceof Error ? `Could not save retreat: ${err.message}` : 'Could not save retreat.'
+        );
+        return;
+      }
     }
     setActiveRun(null);
-  }, [activeRun, dungeon, onSaveDungeonProgress]);
+  }, [activeRun, dungeon, onCompleteGateRun, profile.uid]);
 
-  // Keyboard shortcuts during active run (1-4 for active 4 abilities, WASD/Arrows to travel tiles)
+  // Keyboard shortcuts during active run (1-4 for active 4 abilities, 5 for Catch Breath, WASD/Arrows to travel tiles)
   useEffect(() => {
     if (!activeRun || activeRun.status !== 'exploring') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+
+      if (e.key === '5' && activeRun.activeCombatChallengeId) {
+        e.preventDefault();
+        handleCatchBreath();
+        return;
+      }
 
       const idx = ['1', '2', '3', '4'].indexOf(e.key);
       if (idx !== -1) {
@@ -334,6 +544,7 @@ export const DungeonView: React.FC<Props> = ({
     activeRun,
     selectedChallengeId,
     handleCombatAbility,
+    handleCatchBreath,
     handleUseExplorationAbility,
     handleMoveToTile,
   ]);
@@ -387,10 +598,11 @@ export const DungeonView: React.FC<Props> = ({
       0,
       Math.min(100, Math.round((activeRun.playerHp / activeRun.playerMaxHp) * 100))
     );
-    const staPct = Math.max(
-      0,
-      Math.min(100, Math.round((activeRun.playerStamina / activeRun.playerMaxStamina) * 100))
+    const anyStaminaUsed = isAnyStaminaBelowMax(
+      activeRun.playerStamina,
+      activeRun.playerMaxStamina
     );
+    const miasmaRestCost = Math.max(6, Math.round(activeRun.playerMaxHp * 0.12));
 
     return (
       <div className="space-y-5">
@@ -406,7 +618,7 @@ export const DungeonView: React.FC<Props> = ({
             </h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums">
+          <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
             <span className="inline-flex items-center gap-1.5 text-amber-300 font-semibold">
               <Coins className="w-4 h-4" />+{activeRun.goldCollected}g
             </span>
@@ -426,9 +638,20 @@ export const DungeonView: React.FC<Props> = ({
             >
               {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
+            {activeRun.status === 'exploring' && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSaveAndPause()}
+                className="min-h-[40px] px-3 py-1.5 rounded-lg border border-sky-400/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200 text-xs font-sans font-medium inline-flex items-center gap-1.5"
+              >
+                <PauseCircle className="w-3.5 h-3.5" />
+                Save &amp; Pause
+              </button>
+            )}
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || runSaveState === 'saving'}
               onClick={() => void handleRetreat()}
               className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-slate-700 hover:border-rose-400/50 text-slate-300 hover:text-rose-200 text-xs font-sans font-medium"
             >
@@ -439,67 +662,88 @@ export const DungeonView: React.FC<Props> = ({
 
         {/* Main 2-Column Layout: Left = 5x5 Dungeon Map & Vitals, Right = Tile Challenges / Turn-Based Combat */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* LEFT: Vitals, Effective Stats & Interactive 5x5 Tile Map */}
+          {/* LEFT: Vitals, 4 Attribute Stamina Bars & Interactive 5x5 Tile Map */}
           <section className="lg:col-span-5 system-window rounded-2xl p-4 sm:p-5 space-y-4">
-            {/* HP & Stamina Bars */}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-                  <span className="text-rose-300 inline-flex items-center gap-1">
-                    <Heart className="w-3.5 h-3.5" />
-                    HP
-                  </span>
-                  <span className="text-white">
-                    {activeRun.playerHp}/{activeRun.playerMaxHp}
-                  </span>
-                </div>
-                <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full bg-rose-500 transition-all duration-200"
-                    style={{ width: `${hpPct}%` }}
-                  />
-                </div>
+            {/* HP Bar */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs font-mono tabular-nums">
+                <span className="text-rose-300 inline-flex items-center gap-1 font-semibold">
+                  <Heart className="w-3.5 h-3.5" />
+                  Health
+                </span>
+                <span className="text-white font-semibold">
+                  {activeRun.playerHp}/{activeRun.playerMaxHp} HP
+                </span>
               </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-                  <span className="text-sky-300 inline-flex items-center gap-1">
-                    <Zap className="w-3.5 h-3.5" />
-                    STA
-                  </span>
-                  <span className="text-white">
-                    {activeRun.playerStamina}/{activeRun.playerMaxStamina}
-                  </span>
-                </div>
-                <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full bg-sky-400 transition-all duration-200"
-                    style={{ width: `${staPct}%` }}
-                  />
-                </div>
+              <div className="h-2.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-rose-500 transition-all duration-200"
+                  style={{ width: `${hpPct}%` }}
+                />
               </div>
             </div>
 
-            {/* Live Effective Stats Strip (Exercise + Gear) */}
-            <div className="grid grid-cols-4 gap-2 text-center font-mono tabular-nums">
-              {STAT_ORDER.map((statKey) => {
-                const eff = activeRun.stats.effectiveStats[statKey];
-                const gearBonus = activeRun.stats.gearStatBonuses[statKey];
-                return (
-                  <div
-                    key={statKey}
-                    className="rounded-lg border border-slate-800 bg-slate-950/75 py-1.5 px-1"
-                  >
-                    <p className={`text-[10px] font-semibold ${STAT_LABELS[statKey].colorClass}`}>
-                      {STAT_LABELS[statKey].abbr}
-                    </p>
-                    <p className="text-sm font-bold text-white leading-tight">{eff}</p>
-                    {gearBonus > 0 && (
-                      <p className="text-[10px] text-sky-400/90 leading-none">+{gearBonus}g</p>
-                    )}
-                  </div>
-                );
-              })}
+            {/* 4 Attribute Stamina Bars (STR / AGI / VIT / END) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-slate-300 inline-flex items-center gap-1">
+                  <Zap className="w-3.5 h-3.5 text-sky-300" />
+                  Attribute Stamina Bars
+                </span>
+                <span className="text-slate-400 font-mono">
+                  Fresh ≥60% · Low &lt;25%
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 font-mono tabular-nums">
+                {STAT_ORDER.map((statKey) => {
+                  const meta = STAT_LABELS[statKey];
+                  const cur = activeRun.playerStamina[statKey];
+                  const max = activeRun.playerMaxStamina[statKey];
+                  const eff = activeRun.stats.effectiveStats[statKey];
+                  const pct = max > 0 ? Math.max(0, Math.min(100, Math.round((cur / max) * 100))) : 0;
+                  const state = getAttributeStaminaState(cur, max);
+
+                  return (
+                    <div
+                      key={statKey}
+                      className={`rounded-lg border bg-slate-950/80 px-2.5 py-2 space-y-1 ${
+                        state === 'fatigued' ? 'border-rose-500/55' : meta.borderClass
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[11px] gap-1">
+                        <span className={`font-bold ${meta.colorClass}`}>
+                          {meta.abbr} <span className="text-slate-400 font-normal">{eff}</span>
+                        </span>
+                        <span className="text-white font-semibold">
+                          {cur}/{max}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-200 ${
+                            state === 'fatigued' ? 'bg-rose-500' : meta.barClass
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="text-slate-500">{meta.name}</span>
+                        <span
+                          className={
+                            state === 'fresh'
+                              ? 'text-emerald-300'
+                              : state === 'fatigued'
+                                ? 'text-rose-300 font-semibold'
+                                : 'text-slate-400'
+                          }
+                        >
+                          {state === 'fresh' ? 'Fresh' : state === 'fatigued' ? 'Fatigued' : 'Steady'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
             {/* 5x5 Procedural Dungeon Tile Map */}
@@ -596,10 +840,10 @@ export const DungeonView: React.FC<Props> = ({
                 )}
               </div>
 
-              {/* Victory / Defeat Overlay */}
+              {/* Victory / Defeat Overlay with Explicit Save Confirmation & Retry */}
               {activeRun.status !== 'exploring' && (
-                <div className="absolute inset-0 rounded-xl bg-[#040812]/92 backdrop-blur-sm flex items-center justify-center p-4">
-                  <div className="system-window system-corner max-w-xs w-full rounded-2xl p-5 text-center space-y-4">
+                <div className="absolute inset-0 rounded-xl bg-[#040812]/94 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="system-window system-corner max-w-xs w-full rounded-2xl p-5 text-center space-y-3.5">
                     {activeRun.status === 'victory' ? (
                       <>
                         <Trophy className="w-9 h-9 text-amber-300 mx-auto" />
@@ -625,29 +869,62 @@ export const DungeonView: React.FC<Props> = ({
                             <p className="text-slate-400">Cleared</p>
                           </div>
                         </div>
+
+                        {/* Save status indicator */}
+                        {runSaveState === 'saving' && (
+                          <p className="text-xs font-mono text-sky-300 animate-pulse">
+                            Saving gate clear &amp; rewards...
+                          </p>
+                        )}
+                        {runSaveState === 'saved' && (
+                          <p className="text-xs font-mono text-emerald-300 inline-flex items-center justify-center gap-1">
+                            <BookmarkCheck className="w-3.5 h-3.5" />
+                            Gate {activeRun.depth} clear saved · Gate {activeRun.depth + 1} unlocked
+                          </p>
+                        )}
+                        {runSaveState === 'error' && (
+                          <div className="rounded-lg border border-rose-500/50 bg-rose-950/40 p-2.5 space-y-2 text-left">
+                            <p className="text-[11px] text-rose-200 flex items-start gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-400" />
+                              <span>{runSaveError}</span>
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => void commitRunOutcome(activeRun)}
+                              className="w-full min-h-[36px] rounded-lg bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold text-xs inline-flex items-center justify-center gap-1.5"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              Retry Save
+                            </button>
+                          </div>
+                        )}
+
                         <div className="flex flex-col gap-2">
                           <button
                             type="button"
-                            onClick={() => startGateRun(activeRun.depth + 1)}
-                            className="w-full min-h-[44px] rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm"
+                            disabled={runSaveState === 'saving' || enteringGate}
+                            onClick={() => void startGateRun(activeRun.depth + 1, 'enter')}
+                            className="w-full min-h-[44px] rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-45 text-slate-950 font-semibold text-sm"
                           >
                             Enter Gate {activeRun.depth + 1}
                           </button>
                           <div className="grid grid-cols-2 gap-2">
                             <button
                               type="button"
+                              disabled={runSaveState === 'saving'}
                               onClick={() => {
                                 setActiveRun(null);
                                 setHubTab('store');
                               }}
-                              className="min-h-[42px] rounded-lg border border-sky-400/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200 font-semibold text-xs"
+                              className="min-h-[42px] rounded-lg border border-sky-400/40 bg-sky-500/10 hover:bg-sky-500/20 disabled:opacity-45 text-sky-200 font-semibold text-xs"
                             >
                               Open Store
                             </button>
                             <button
                               type="button"
+                              disabled={runSaveState === 'saving'}
                               onClick={() => setActiveRun(null)}
-                              className="min-h-[42px] rounded-lg border border-slate-700 text-slate-300 hover:text-white font-medium text-xs"
+                              className="min-h-[42px] rounded-lg border border-slate-700 disabled:opacity-45 text-slate-300 hover:text-white font-medium text-xs"
                             >
                               Back to Hub
                             </button>
@@ -672,29 +949,55 @@ export const DungeonView: React.FC<Props> = ({
                           </span>{' '}
                           recovered.
                         </p>
+
+                        {runSaveState === 'saving' && (
+                          <p className="text-xs font-mono text-sky-300 animate-pulse">
+                            Saving recovered Gold...
+                          </p>
+                        )}
+                        {runSaveState === 'error' && (
+                          <div className="rounded-lg border border-rose-500/50 bg-rose-950/40 p-2.5 space-y-2 text-left">
+                            <p className="text-[11px] text-rose-200 flex items-start gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-400" />
+                              <span>{runSaveError}</span>
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => void commitRunOutcome(activeRun)}
+                              className="w-full min-h-[36px] rounded-lg bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold text-xs inline-flex items-center justify-center gap-1.5"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              Retry Save
+                            </button>
+                          </div>
+                        )}
+
                         <div className="flex flex-col gap-2">
                           <button
                             type="button"
-                            onClick={() => startGateRun(activeRun.depth)}
-                            className="w-full min-h-[44px] rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm"
+                            disabled={runSaveState === 'saving' || enteringGate}
+                            onClick={() => void startGateRun(activeRun.depth, 'restart')}
+                            className="w-full min-h-[44px] rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-45 text-slate-950 font-semibold text-sm"
                           >
                             Retry Gate {activeRun.depth}
                           </button>
                           <div className="grid grid-cols-2 gap-2">
                             <button
                               type="button"
+                              disabled={runSaveState === 'saving'}
                               onClick={() => {
                                 setActiveRun(null);
                                 setHubTab('store');
                               }}
-                              className="min-h-[42px] rounded-lg border border-sky-400/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200 font-semibold text-xs"
+                              className="min-h-[42px] rounded-lg border border-sky-400/40 bg-sky-500/10 hover:bg-sky-500/20 disabled:opacity-45 text-sky-200 font-semibold text-xs"
                             >
                               Open Store
                             </button>
                             <button
                               type="button"
+                              disabled={runSaveState === 'saving'}
                               onClick={() => setActiveRun(null)}
-                              className="min-h-[42px] rounded-lg border border-slate-700 text-slate-300 hover:text-white font-medium text-xs"
+                              className="min-h-[42px] rounded-lg border border-slate-700 disabled:opacity-45 text-slate-300 hover:text-white font-medium text-xs"
                             >
                               Back to Hub
                             </button>
@@ -772,7 +1075,7 @@ export const DungeonView: React.FC<Props> = ({
                 type="button"
                 disabled={
                   activeRun.staminaPotions <= 0 ||
-                  activeRun.playerStamina >= activeRun.playerMaxStamina ||
+                  !anyStaminaUsed ||
                   activeRun.status !== 'exploring'
                 }
                 onClick={() => handlePotion('stamina')}
@@ -780,7 +1083,7 @@ export const DungeonView: React.FC<Props> = ({
               >
                 <span className="inline-flex items-center gap-1 font-semibold">
                   <Zap className="w-3.5 h-3.5" />
-                  Stamina
+                  All STA
                 </span>
                 <span className="font-mono text-[11px] tabular-nums">
                   x{activeRun.staminaPotions}
@@ -841,7 +1144,7 @@ export const DungeonView: React.FC<Props> = ({
                 )}
 
                 {/* 4 Equipped Combat Abilities (STR / AGI / VIT / END) */}
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-white">
                       Combat Abilities (Keys 1–4)
@@ -855,14 +1158,17 @@ export const DungeonView: React.FC<Props> = ({
                     {activeRun.equippedCombatAbilities.map((ab, idx) => {
                       const statMeta = STAT_LABELS[ab.stat];
                       const statVal = activeRun.stats.effectiveStats[ab.stat];
-                      const canAfford = activeRun.playerStamina >= ab.staminaCost;
+                      const curStam = activeRun.playerStamina[ab.stat];
+                      const maxStam = activeRun.playerMaxStamina[ab.stat];
+                      const canAfford = curStam >= ab.staminaCost;
+                      const momentum = getAttributeStaminaState(curStam, maxStam);
                       return (
                         <button
                           key={ab.id}
                           type="button"
                           disabled={!canAfford || activeRun.status !== 'exploring'}
                           onClick={() => handleCombatAbility(ab.id)}
-                          className="min-h-[78px] text-left rounded-xl border border-sky-400/35 bg-slate-950/85 hover:border-sky-300 hover:bg-sky-500/10 disabled:opacity-40 p-3 space-y-1 transition-colors"
+                          className="min-h-[82px] text-left rounded-xl border border-sky-400/35 bg-slate-950/85 hover:border-sky-300 hover:bg-sky-500/10 disabled:opacity-40 p-3 space-y-1 transition-colors"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-semibold text-sm text-white truncate">
@@ -880,13 +1186,45 @@ export const DungeonView: React.FC<Props> = ({
                           <p className="text-[11px] text-slate-300 leading-snug">
                             {summarizeCombatAbility(ab)}
                           </p>
-                          <p className="text-[11px] font-mono text-sky-300/90 tabular-nums">
-                            {ab.staminaCost === 0 ? '0 STA' : `${ab.staminaCost} STA`}
-                          </p>
+                          <div className="flex items-center justify-between text-[11px] font-mono tabular-nums pt-0.5">
+                            <span className={canAfford ? statMeta.colorClass : 'text-rose-400'}>
+                              {canAfford
+                                ? `-${ab.staminaCost} ${statMeta.abbr} STA`
+                                : `Need ${ab.staminaCost} ${statMeta.abbr} STA`}
+                            </span>
+                            <span
+                              className={
+                                momentum === 'fresh'
+                                  ? 'text-emerald-300'
+                                  : momentum === 'fatigued'
+                                    ? 'text-rose-300'
+                                    : 'text-slate-400'
+                              }
+                            >
+                              {momentum === 'fresh'
+                                ? 'Fresh +12%'
+                                : momentum === 'fatigued'
+                                  ? 'Fatigued -15%'
+                                  : `${curStam}/${maxStam}`}
+                            </span>
+                          </div>
                         </button>
                       );
                     })}
                   </div>
+
+                  {/* Tactical Catch Breath Recovery Action */}
+                  <button
+                    type="button"
+                    disabled={activeRun.status !== 'exploring'}
+                    onClick={handleCatchBreath}
+                    className="w-full min-h-[44px] rounded-xl border border-amber-400/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-40 px-4 py-2 text-xs font-semibold text-amber-200 inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Wind className="w-4 h-4" />
+                    <span>
+                      [5] Catch Breath &amp; Brace (0 STA · +35% All STA · -20% Incoming Dmg)
+                    </span>
+                  </button>
                 </div>
               </div>
             ) : (
@@ -1007,7 +1345,7 @@ export const DungeonView: React.FC<Props> = ({
                   ) : (
                     /* 4 Equipped Exploration Abilities (STR / AGI / VIT / END) */
                     <div className="space-y-2.5 pt-2 border-t border-slate-800">
-                      <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <span className="font-semibold text-white">
                           Use Exploration Ability on &ldquo;{selectedChallenge.title}&rdquo; (Keys 1–4)
                         </span>
@@ -1019,16 +1357,22 @@ export const DungeonView: React.FC<Props> = ({
                           Best Stat: {STAT_LABELS[selectedChallenge.focusStat].abbr}
                         </span>
                       </div>
+                      <p className="text-[11px] text-slate-400">
+                        Each attempt consumes its matching attribute&apos;s stamina bar — even if it fails.
+                      </p>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         {activeRun.equippedExplorationAbilities.map((ab, idx) => {
                           const statMeta = STAT_LABELS[ab.stat];
                           const statVal = activeRun.stats.effectiveStats[ab.stat];
+                          const curStam = activeRun.playerStamina[ab.stat];
+                          const maxStam = activeRun.playerMaxStamina[ab.stat];
+                          const momentum = getAttributeStaminaState(curStam, maxStam);
                           const chancePct = Math.round(
                             estimateExplorationChance(activeRun, selectedChallenge, ab) * 100
                           );
                           const isMatch = ab.stat === selectedChallenge.focusStat;
-                          const canAfford = activeRun.playerStamina >= ab.staminaCost;
+                          const canAfford = curStam >= ab.staminaCost;
 
                           return (
                             <button
@@ -1038,7 +1382,7 @@ export const DungeonView: React.FC<Props> = ({
                               onClick={() =>
                                 handleUseExplorationAbility(selectedChallenge.id, ab.id)
                               }
-                              className={`min-h-[78px] text-left rounded-xl border p-3 space-y-1 transition-colors disabled:opacity-40 ${
+                              className={`min-h-[84px] text-left rounded-xl border p-3 space-y-1 transition-colors disabled:opacity-40 ${
                                 isMatch
                                   ? 'border-sky-400/70 bg-sky-500/12 hover:bg-sky-500/20'
                                   : 'border-slate-800 bg-slate-950/80 hover:border-sky-400/40'
@@ -1061,7 +1405,11 @@ export const DungeonView: React.FC<Props> = ({
                                 {summarizeExplorationAbility(ab)}
                               </p>
                               <div className="flex items-center justify-between text-[11px] font-mono tabular-nums pt-0.5">
-                                <span className="text-sky-300">{ab.staminaCost} STA</span>
+                                <span className={canAfford ? statMeta.colorClass : 'text-rose-400'}>
+                                  {canAfford
+                                    ? `-${ab.staminaCost} ${statMeta.abbr} STA`
+                                    : `Need ${ab.staminaCost} ${statMeta.abbr} STA`}
+                                </span>
                                 <span
                                   className={
                                     chancePct >= 70
@@ -1071,7 +1419,12 @@ export const DungeonView: React.FC<Props> = ({
                                         : 'text-rose-300 font-semibold'
                                   }
                                 >
-                                  {chancePct}% Success{isMatch ? ' · Match' : ''}
+                                  {chancePct}%{isMatch ? ' · Match' : ''}
+                                  {momentum === 'fresh'
+                                    ? ' (+8%)'
+                                    : momentum === 'fatigued'
+                                      ? ' (-10%)'
+                                      : ''}
                                 </span>
                               </div>
                             </button>
@@ -1084,6 +1437,24 @@ export const DungeonView: React.FC<Props> = ({
                   <div className="rounded-xl border border-emerald-400/35 bg-emerald-950/20 p-4 text-xs text-emerald-200">
                     All challenges in {currentTile?.name} are cleared! Tap any highlighted adjacent
                     tile on the dungeon map to advance deeper into Gate {activeRun.depth}.
+                  </div>
+                )}
+
+                {/* Chamber Recovery Option (when stamina is depleted) */}
+                {activeRun.status === 'exploring' && (
+                  <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-400">
+                      Running low on stamina? Rest in the chamber at the cost of Gate miasma HP.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!anyStaminaUsed}
+                      onClick={handleRestInChamber}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-amber-400/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-35 text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <Wind className="w-3.5 h-3.5" />
+                      Rest in Chamber (+35% All STA · -{miasmaRestCost} HP)
+                    </button>
                   </div>
                 )}
               </div>
@@ -1123,7 +1494,16 @@ export const DungeonView: React.FC<Props> = ({
   // DUNGEON HUB: GATES, 8-SLOT ABILITIES, GOLD STORE & GEAR
   // =========================================================
   const selectedTheme = getGateThemeForDepth(selectedDepth);
-  const availableDepths = Array.from({ length: maxUnlockedDepth }, (_, i) => i + 1);
+  const selectedSavedGate = savedGates[selectedDepth];
+  const depthSet = new Set<number>();
+  for (let d = 1; d <= maxUnlockedDepth; d += 1) {
+    depthSet.add(d);
+  }
+  for (const key of Object.keys(savedGates)) {
+    const n = Number(key);
+    if (Number.isInteger(n) && n >= 1) depthSet.add(n);
+  }
+  const availableDepths = Array.from(depthSet).sort((a, b) => a - b);
   const ownedShopItems = DUNGEON_SHOP_ITEMS.filter(
     (item) => item.category !== 'consumable' && dungeon.ownedShopItemIds.includes(item.id)
   );
@@ -1151,31 +1531,40 @@ export const DungeonView: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* 4 Effective Exercise + Gear Stats */}
+        {/* 4 Effective Exercise + Gear Stats & Attribute Stamina Caps */}
         <div className="pt-3 border-t border-slate-800 space-y-2">
-          <p className="text-xs font-semibold text-slate-300">
-            In-Game Stats (Exercise + Gear)
-          </p>
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-slate-300">
+              In-Game Stats &amp; Stamina Pools
+            </p>
+            <p className="text-[10px] font-mono text-slate-400">
+              STR→ATK · AGI→Crit/Dodge · VIT→HP/DEF · END→All STA
+            </p>
+          </div>
           <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
             {STAT_ORDER.map((statKey) => {
               const eff = combatStats.effectiveStats[statKey];
               const bonus = combatStats.gearStatBonuses[statKey];
+              const stamCap = combatStats.maxStamina[statKey];
               return (
                 <div
                   key={statKey}
-                  className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 flex items-center justify-between"
+                  className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 space-y-0.5"
                 >
-                  <span className={`font-semibold ${STAT_LABELS[statKey].colorClass}`}>
-                    {STAT_LABELS[statKey].abbr}
-                  </span>
-                  <span className="text-white font-bold">
-                    {eff}
-                    {bonus > 0 && (
-                      <span className="text-sky-400 text-[10px] font-normal ml-1">
-                        (+{bonus})
-                      </span>
-                    )}
-                  </span>
+                  <div className="flex items-center justify-between">
+                    <span className={`font-semibold ${STAT_LABELS[statKey].colorClass}`}>
+                      {STAT_LABELS[statKey].abbr}
+                    </span>
+                    <span className="text-white font-bold">
+                      {eff}
+                      {bonus > 0 && (
+                        <span className="text-sky-400 text-[10px] font-normal ml-1">
+                          (+{bonus})
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-400">{stamCap} {STAT_LABELS[statKey].abbr} STA</p>
                 </div>
               );
             })}
@@ -1191,9 +1580,9 @@ export const DungeonView: React.FC<Props> = ({
             </span>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 flex items-center justify-between">
-            <span className="text-slate-400">Stamina</span>
+            <span className="text-slate-400">Crit / Dodge</span>
             <span className="font-mono font-bold tabular-nums text-sky-300">
-              {combatStats.maxStamina}
+              {Math.round(combatStats.critChance * 100)}% / {Math.round(combatStats.dodgeChance * 100)}%
             </span>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 flex items-center justify-between">
@@ -1309,32 +1698,76 @@ export const DungeonView: React.FC<Props> = ({
           </div>
         )}
 
-        {/* TAB 1: GATE SELECTOR */}
+        {/* TAB 1: GATE SELECTOR (SAVED PER-USER GATES & RE-ENTRY) */}
         {hubTab === 'gates' && (
           <div className="space-y-5">
             <div className="rounded-xl border border-sky-400/30 bg-slate-950/75 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
                 <p className="text-xs font-mono text-sky-300">
-                  Gate {selectedDepth} · {selectedTheme.rank}-Rank Realm
+                  Gate {selectedDepth} · {selectedSavedGate?.gateRank ?? selectedTheme.rank}-Rank Realm
+                  {selectedSavedGate?.cleared
+                    ? ` · Cleared ×${selectedSavedGate.clearCount}`
+                    : selectedSavedGate?.activeRun
+                      ? ' · Run In Progress'
+                      : selectedSavedGate
+                        ? ' · Saved Layout'
+                        : ' · Unexplored Gate'}
                 </p>
                 <h2 className="font-display text-xl font-bold text-white">
-                  {selectedTheme.realmName}
+                  {selectedSavedGate?.realmName ?? selectedTheme.realmName}
                 </h2>
                 <p className="text-xs text-slate-400">
                   Boss:{' '}
-                  <span className="text-slate-200 font-medium">{selectedTheme.boss.name}</span> ·
-                  1–4 challenges per tile · Turn-based enemy battles
+                  <span className="text-slate-200 font-medium">
+                    {selectedSavedGate?.bossName ?? selectedTheme.boss.name}
+                  </span>
+                  {selectedSavedGate
+                    ? ` · ${selectedSavedGate.tileCount} tiles saved`
+                    : ' · Randomly generated & saved upon entry'}
+                  {selectedSavedGate && selectedSavedGate.bestTurns > 0
+                    ? ` · Best ${selectedSavedGate.bestTurns} turns`
+                    : ''}
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={() => startGateRun(selectedDepth)}
-                className="min-h-[46px] px-6 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
-              >
-                <Swords className="w-4 h-4" />
-                Enter Gate {selectedDepth}
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {selectedSavedGate?.activeRun ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={enteringGate || busy}
+                      onClick={() => void startGateRun(selectedDepth, 'resume')}
+                      className="min-h-[46px] px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
+                    >
+                      <Swords className="w-4 h-4" />
+                      Resume Gate {selectedDepth}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={enteringGate || busy}
+                      onClick={() => void startGateRun(selectedDepth, 'restart')}
+                      className="min-h-[46px] px-4 py-2.5 rounded-xl border border-slate-700 hover:border-sky-400/50 disabled:opacity-50 text-slate-200 font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Restart
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={enteringGate || busy}
+                    onClick={() => void startGateRun(selectedDepth, 'enter')}
+                    className="min-h-[46px] px-6 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
+                  >
+                    <Swords className="w-4 h-4" />
+                    {enteringGate
+                      ? 'Opening Gate...'
+                      : selectedSavedGate
+                        ? `Re-Enter Gate ${selectedDepth}`
+                        : `Enter Gate ${selectedDepth}`}
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Active 4+4 Equipped Abilities Snapshot */}
@@ -1361,11 +1794,12 @@ export const DungeonView: React.FC<Props> = ({
                       key={ab.id}
                       className="rounded-lg border border-slate-800/90 bg-slate-900/60 px-2.5 py-1.5"
                     >
-                      <span
-                        className={`font-mono text-[10px] font-bold ${STAT_LABELS[ab.stat].colorClass}`}
-                      >
-                        {STAT_LABELS[ab.stat].abbr}
-                      </span>
+                      <div className="flex items-center justify-between gap-1 font-mono text-[10px]">
+                        <span className={`font-bold ${STAT_LABELS[ab.stat].colorClass}`}>
+                          {STAT_LABELS[ab.stat].abbr}
+                        </span>
+                        <span className="text-slate-400">-{ab.staminaCost} STA</span>
+                      </div>
                       <p className="text-slate-200 font-medium truncate">{ab.name}</p>
                     </div>
                   ))}
@@ -1392,11 +1826,12 @@ export const DungeonView: React.FC<Props> = ({
                       key={ab.id}
                       className="rounded-lg border border-slate-800/90 bg-slate-900/60 px-2.5 py-1.5"
                     >
-                      <span
-                        className={`font-mono text-[10px] font-bold ${STAT_LABELS[ab.stat].colorClass}`}
-                      >
-                        {STAT_LABELS[ab.stat].abbr}
-                      </span>
+                      <div className="flex items-center justify-between gap-1 font-mono text-[10px]">
+                        <span className={`font-bold ${STAT_LABELS[ab.stat].colorClass}`}>
+                          {STAT_LABELS[ab.stat].abbr}
+                        </span>
+                        <span className="text-slate-400">-{ab.staminaCost} STA</span>
+                      </div>
                       <p className="text-slate-200 font-medium truncate">{ab.name}</p>
                     </div>
                   ))}
@@ -1404,35 +1839,62 @@ export const DungeonView: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Gate Depth Selector */}
+            {/* Gate Depth Selector (Saved & Unlocked Gates) */}
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-300">Select Gate Depth</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-300">
+                  Saved &amp; Unlocked Gates (Re-enter any cleared Gate)
+                </span>
                 <span className="text-slate-400">
                   Clear Gate {maxUnlockedDepth} to unlock Gate {maxUnlockedDepth + 1}
                 </span>
               </div>
-              <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
                 {availableDepths.map((d) => {
                   const theme = getGateThemeForDepth(d);
-                  const cleared = d <= dungeon.highestGateCleared;
+                  const saved = savedGates[d];
+                  const cleared = Boolean(saved?.cleared || d <= dungeon.highestGateCleared);
+                  const hasInProgress = Boolean(saved?.activeRun);
                   const active = d === selectedDepth;
                   return (
                     <button
                       key={d}
                       type="button"
                       onClick={() => setSelectedDepth(d)}
-                      className={`min-h-[60px] rounded-xl border p-2.5 flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                      className={`min-h-[68px] rounded-xl border p-2.5 flex flex-col items-center justify-center gap-0.5 transition-colors ${
                         active
                           ? 'border-sky-400 bg-sky-500/20 text-white'
-                          : cleared
-                            ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-100 hover:border-emerald-400/60'
-                            : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-sky-400/40'
+                          : hasInProgress
+                            ? 'border-amber-400/50 bg-amber-500/10 text-amber-100 hover:border-amber-300'
+                            : cleared
+                              ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-100 hover:border-emerald-400/60'
+                              : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-sky-400/40'
                       }`}
                     >
                       <span className="font-mono text-sm font-bold tabular-nums">Gate {d}</span>
                       <span className="text-[11px] font-mono text-slate-400">
-                        {theme.rank}-Rank
+                        {saved?.gateRank ?? theme.rank}-Rank
+                      </span>
+                      <span
+                        className={`text-[10px] font-mono ${
+                          hasInProgress
+                            ? 'text-amber-300'
+                            : cleared
+                              ? 'text-emerald-300'
+                              : saved
+                                ? 'text-sky-300'
+                                : 'text-slate-500'
+                        }`}
+                      >
+                        {hasInProgress
+                          ? 'In Progress'
+                          : cleared
+                            ? saved && saved.clearCount > 0
+                              ? `Cleared ×${saved.clearCount}`
+                              : 'Cleared'
+                            : saved
+                              ? 'Saved Map'
+                              : 'New'}
                       </span>
                     </button>
                   );
@@ -1530,8 +1992,8 @@ export const DungeonView: React.FC<Props> = ({
                                 {ab.category === 'exploration'
                                   ? summarizeExplorationAbility(ab)
                                   : summarizeCombatAbility(ab)}
-                                {' · '}
-                                {ab.staminaCost} STA
+                                {' · -'}
+                                {ab.staminaCost} {statMeta.abbr} STA
                               </p>
                             </div>
 
@@ -1579,7 +2041,7 @@ export const DungeonView: React.FC<Props> = ({
                 const owned =
                   item.category !== 'consumable' && dungeon.ownedShopItemIds.includes(item.id);
                 const canAfford = dungeon.gold >= item.cost;
-                const statText = formatStatBonusInline(item.statBonus);
+                const statEntries = getStatBonusEntries(item.statBonus);
 
                 return (
                   <div
@@ -1599,8 +2061,14 @@ export const DungeonView: React.FC<Props> = ({
                         </span>
                       </div>
                       <p className="text-xs text-slate-400 leading-relaxed">{item.description}</p>
-                      {statText && (
-                        <p className="text-[11px] font-mono text-emerald-300 pt-0.5">{statText}</p>
+                      {statEntries.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5 text-[11px] font-mono tabular-nums">
+                          {statEntries.map(({ key, value }) => (
+                            <span key={key} className={`font-semibold ${STAT_LABELS[key].colorClass}`}>
+                              +{value} {STAT_LABELS[key].abbr}
+                            </span>
+                          ))}
+                        </div>
                       )}
                     </div>
 
@@ -1632,8 +2100,9 @@ export const DungeonView: React.FC<Props> = ({
               <div className="space-y-0.5">
                 <p className="text-sm font-semibold text-white">Exercise Quest Weapons &amp; Armor</p>
                 <p className="text-xs text-slate-400">
-                  Complete daily workouts and special quests to unlock high-tier gear that boosts
-                  both your STR/AGI/VIT/END stats and combat power.
+                  Complete daily workouts and special quests to unlock high-tier gear whose STR,
+                  AGI, VIT, and END bonuses scale directly 1:1 into your attributes, combat stats,
+                  and stamina pools.
                 </p>
               </div>
               <button
@@ -1659,20 +2128,29 @@ export const DungeonView: React.FC<Props> = ({
                       dungeon.equippedShopWeaponId === item.id ||
                       dungeon.equippedShopArmorId === item.id ||
                       dungeon.equippedAccessoryId === item.id;
-                    const statText = formatStatBonusInline(item.statBonus);
+                    const statEntries = getStatBonusEntries(item.statBonus);
 
                     return (
                       <div
                         key={item.id}
                         className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 flex items-center justify-between gap-3"
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 space-y-0.5">
                           <p className="text-[11px] font-mono text-sky-300 capitalize">
                             {item.category}
                           </p>
                           <p className="text-sm font-semibold text-white truncate">{item.name}</p>
-                          {statText && (
-                            <p className="text-[11px] font-mono text-emerald-300">{statText}</p>
+                          {statEntries.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono tabular-nums">
+                              {statEntries.map(({ key, value }) => (
+                                <span
+                                  key={key}
+                                  className={`font-semibold ${STAT_LABELS[key].colorClass}`}
+                                >
+                                  +{value} {STAT_LABELS[key].abbr}
+                                </span>
+                              ))}
+                            </div>
                           )}
                         </div>
                         <button

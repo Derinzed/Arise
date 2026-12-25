@@ -19,9 +19,59 @@ import type {
   HunterProfile,
   HunterRank,
   HunterStats,
+  SavedDungeonGate,
+  SavedGateActiveRun,
+  SavedGateTileSnapshot,
 } from '../types/arise';
 
 export const DUNGEON_GRID_SIZE = 5;
+
+export type AttributeStamina = HunterStats;
+export type StaminaMomentumState = 'fresh' | 'steady' | 'fatigued';
+
+const STAT_KEYS: AbilityStat[] = ['str', 'agi', 'vit', 'end'];
+
+export function getGateDocId(depth: number): string {
+  return `gate_${Math.max(1, Math.floor(depth))}`;
+}
+
+export function generateRandomGateSeed(rng: () => number = Math.random): number {
+  return Math.max(1, Math.min(2_147_483_646, Math.floor(rng() * 2_147_483_645) + 1));
+}
+
+/**
+ * Deterministic Mulberry32 PRNG so a saved Gate seed always reconstructs
+ * the exact same connected layout, challenges, and boss for that player.
+ */
+export function createSeededRng(seed: number): () => number {
+  let state = (Math.floor(seed) >>> 0) || 1;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function getAttributeStaminaState(current: number, max: number): StaminaMomentumState {
+  if (max <= 0) return 'fatigued';
+  const ratio = current / max;
+  if (ratio >= 0.6) return 'fresh';
+  if (ratio < 0.25) return 'fatigued';
+  return 'steady';
+}
+
+export function isAnyStaminaBelowMax(
+  current: AttributeStamina,
+  max: AttributeStamina
+): boolean {
+  return STAT_KEYS.some((k) => current[k] < max[k]);
+}
+
+function cloneStamina(s: AttributeStamina): AttributeStamina {
+  return { str: s.str, agi: s.agi, vit: s.vit, end: s.end };
+}
 
 export interface GridPoint {
   x: number;
@@ -74,7 +124,7 @@ export interface PlayerCombatStats {
   gearStatBonuses: HunterStats;
   effectiveStats: HunterStats;
   maxHp: number;
-  maxStamina: number;
+  maxStamina: AttributeStamina;
   attack: number;
   defense: number;
   critChance: number;
@@ -97,6 +147,7 @@ export type DungeonRunStatus = 'exploring' | 'victory' | 'defeat';
 
 export interface DungeonRunState {
   depth: number;
+  seed: number;
   gateRank: HunterRank;
   realmName: string;
   accentHex: string;
@@ -109,8 +160,8 @@ export interface DungeonRunState {
   playerLevel: number;
   playerHp: number;
   playerMaxHp: number;
-  playerStamina: number;
-  playerMaxStamina: number;
+  playerStamina: AttributeStamina;
+  playerMaxStamina: AttributeStamina;
   stats: PlayerCombatStats;
   equippedExplorationAbilities: DungeonAbility[];
   equippedCombatAbilities: DungeonAbility[];
@@ -340,9 +391,16 @@ export function equipDungeonAbility(
   };
 }
 
+function sumStatBonus(bonus?: Partial<HunterStats>): number {
+  if (!bonus) return 0;
+  return (bonus.str ?? 0) + (bonus.agi ?? 0) + (bonus.vit ?? 0) + (bonus.end ?? 0);
+}
+
 /**
- * Computes the hunter's live in-game stats directly from their exercise-leveled STR/AGI/VIT/END,
- * plus stat & combat bonuses from unlocked/equipped Exercise-Quest gear and Gold Store gear.
+ * Computes the hunter's live in-game stats strictly 1:1 from exercise-leveled STR/AGI/VIT/END
+ * plus the 4-attribute stat bonuses from equipped Exercise-Quest gear and Gold Store gear.
+ * Every derived value (HP, Attack, Defense, Crit, Dodge, and all 4 Attribute Stamina bars)
+ * flows directly from effective STR/AGI/VIT/END.
  */
 export function computePlayerCombatStats(profile: HunterProfile): PlayerCombatStats {
   const dungeon = getNormalizedDungeonProgress(profile);
@@ -375,20 +433,15 @@ export function computePlayerCombatStats(profile: HunterProfile): PlayerCombatSt
       ? SHOP_ITEM_BY_ID[dungeon.equippedAccessoryId]
       : undefined;
 
-  // Compare equipped quest weapon vs equipped store weapon
-  const questWepAtk = questWeapon?.combatBonus?.attack ?? 2;
-  const shopWepAtk = shopWeapon?.effect?.attack ?? 0;
-  const useShopWeapon = Boolean(shopWeapon && shopWepAtk > questWepAtk);
-
-  const questArmDef = questArmor?.combatBonus?.defense ?? 1;
-  const questArmHp = questArmor?.combatBonus?.maxHp ?? 8;
-  const shopArmDef = shopArmor?.effect?.defense ?? 0;
-  const shopArmHp = shopArmor?.effect?.maxHp ?? 0;
+  // Compare equipped quest weapon/armor vs equipped store weapon/armor strictly by total 4-attribute power
+  const useShopWeapon = Boolean(
+    shopWeapon && sumStatBonus(shopWeapon.statBonus) > sumStatBonus(questWeapon?.statBonus)
+  );
   const useShopArmor = Boolean(
-    shopArmor && shopArmDef * 4 + shopArmHp > questArmDef * 4 + questArmHp
+    shopArmor && sumStatBonus(shopArmor.statBonus) > sumStatBonus(questArmor?.statBonus)
   );
 
-  // Sum gear stat bonuses directly into effective STR/AGI/VIT/END
+  // Sum gear stat bonuses 1:1 directly into effective STR/AGI/VIT/END
   const baseStats: HunterStats = {
     str: profile.stats.str,
     agi: profile.stats.agi,
@@ -420,68 +473,29 @@ export function computePlayerCombatStats(profile: HunterProfile): PlayerCombatSt
     end: baseStats.end + gearStatBonuses.end,
   };
 
-  const activeWeaponAttack = useShopWeapon ? shopWepAtk : questWepAtk;
-  const activeWeaponDef = useShopWeapon ? 0 : (questWeapon?.combatBonus?.defense ?? 0);
-  const activeWeaponHp = useShopWeapon ? 0 : (questWeapon?.combatBonus?.maxHp ?? 0);
-  const activeWeaponCrit = useShopWeapon ? 0 : (questWeapon?.combatBonus?.critChance ?? 0);
+  // All derived combat stats & 4 stamina bars scale strictly 1:1 from effective STR/AGI/VIT/END:
+  // - STR -> Attack & STR Stamina Bar
+  // - AGI -> Crit Chance, Dodge Chance & AGI Stamina Bar
+  // - VIT -> Max HP, Defense & VIT Stamina Bar
+  // - END -> All 4 Stamina Bars (extra on END) & recovery
+  const maxHp = 50 + profile.level * 12 + effectiveStats.vit * 6;
+  const attack = 4 + profile.level * 2 + effectiveStats.str * 2;
+  const defense = profile.level + Math.floor(effectiveStats.vit * 0.85);
+  const critChance = Math.min(0.6, 0.04 + effectiveStats.agi * 0.008);
+  const dodgeChance = Math.min(0.38, 0.01 + effectiveStats.agi * 0.0055);
 
-  const activeArmorDef = useShopArmor ? shopArmDef : questArmDef;
-  const activeArmorHp = useShopArmor ? shopArmHp : questArmHp;
-  const activeArmorAtk = useShopArmor ? 0 : (questArmor?.combatBonus?.attack ?? 0);
-  const activeArmorStamina = useShopArmor ? 0 : (questArmor?.combatBonus?.maxStamina ?? 0);
+  const calcAttributeStamina = (statVal: number) =>
+    18 +
+    profile.level * 2 +
+    Math.round(statVal * 1.6) +
+    Math.round(effectiveStats.end * 0.8);
 
-  const cloakDef = questCloak?.combatBonus?.defense ?? 0;
-  const cloakStamina = questCloak?.combatBonus?.maxStamina ?? 0;
-  const cloakCrit = questCloak?.combatBonus?.critChance ?? 0;
-
-  const titleHp = questTitle?.combatBonus?.maxHp ?? 0;
-  const titleStamina = questTitle?.combatBonus?.maxStamina ?? 0;
-
-  const accAtk = shopAccessory?.effect?.attack ?? 0;
-  const accDef = shopAccessory?.effect?.defense ?? 0;
-  const accHp = shopAccessory?.effect?.maxHp ?? 0;
-  const accStamina = shopAccessory?.effect?.maxStamina ?? 0;
-
-  const maxHp =
-    62 +
-    profile.level * 14 +
-    effectiveStats.vit * 4 +
-    activeArmorHp +
-    activeWeaponHp +
-    titleHp +
-    accHp;
-
-  const maxStamina =
-    42 +
-    profile.level * 4 +
-    effectiveStats.end * 3 +
-    activeArmorStamina +
-    cloakStamina +
-    titleStamina +
-    accStamina;
-
-  const attack =
-    8 +
-    profile.level * 3 +
-    Math.floor(effectiveStats.str * 1.15) +
-    activeWeaponAttack +
-    activeArmorAtk +
-    accAtk;
-
-  const defense =
-    2 +
-    Math.floor(profile.level * 1.4) +
-    Math.floor(effectiveStats.vit * 0.5) +
-    activeArmorDef +
-    activeWeaponDef +
-    cloakDef +
-    accDef;
-
-  const critChance = Math.min(
-    0.52,
-    0.06 + effectiveStats.agi * 0.006 + activeWeaponCrit + cloakCrit
-  );
-  const dodgeChance = Math.min(0.32, 0.02 + effectiveStats.agi * 0.0045);
+  const maxStamina: AttributeStamina = {
+    str: calcAttributeStamina(effectiveStats.str),
+    agi: calcAttributeStamina(effectiveStats.agi),
+    vit: calcAttributeStamina(effectiveStats.vit),
+    end: calcAttributeStamina(effectiveStats.end),
+  };
 
   return {
     baseStats,
@@ -659,19 +673,51 @@ function revealNeighbors(
   return next;
 }
 
+export interface GenerateDungeonRunOptions {
+  seed?: number;
+  rng?: () => number;
+  savedRun?: SavedGateActiveRun | null;
+}
+
 /**
  * Generates a procedural connected 5x5 tile-based Gate dungeon where every tile contains
  * 1 to 4 stat-focused exploration and/or enemy combat challenges.
+ * Using a persisted per-user `seed` guarantees re-entering an old Gate reconstructs the exact
+ * same map, rooms, and boss, and optionally restores a mid-run `savedRun` snapshot.
  */
 export function generateDungeonRun(
   profile: HunterProfile,
   depth: number,
-  rng: () => number = Math.random
+  rngOrOptions?: (() => number) | GenerateDungeonRunOptions
 ): DungeonRunState {
   const safeDepth = Math.max(1, Math.floor(depth));
   const theme = getGateThemeForDepth(safeDepth) ?? GATE_THEMES[0];
   const dungeonProg = getNormalizedDungeonProgress(profile);
   const stats = computePlayerCombatStats(profile);
+
+  let seed: number;
+  let rng: () => number;
+  let savedRun: SavedGateActiveRun | null = null;
+
+  if (typeof rngOrOptions === 'function') {
+    seed = 1;
+    rng = rngOrOptions;
+  } else if (rngOrOptions && typeof rngOrOptions === 'object') {
+    savedRun = rngOrOptions.savedRun ?? null;
+    if (rngOrOptions.rng) {
+      seed = Math.max(1, Math.min(2_147_483_646, Math.floor(rngOrOptions.seed ?? 1)));
+      rng = rngOrOptions.rng;
+    } else {
+      seed = Math.max(
+        1,
+        Math.min(2_147_483_646, Math.floor(rngOrOptions.seed ?? generateRandomGateSeed()))
+      );
+      rng = createSeededRng(seed);
+    }
+  } else {
+    seed = generateRandomGateSeed();
+    rng = createSeededRng(seed);
+  }
 
   const equippedExplorationAbilities = resolveEquippedAbilities(
     profile.level,
@@ -873,45 +919,178 @@ export function generateDungeonRun(
     };
   }
 
-  const revealedGrid = revealNeighbors(grid, startPos);
+  let finalGrid = revealNeighbors(grid, startPos);
+  let playerPos: GridPoint = startPos;
+  let playerHp = stats.maxHp;
+  let playerStamina: AttributeStamina = cloneStamina(stats.maxStamina);
+  let goldCollected = 0;
+  let monstersSlain = 0;
+  let challengesCleared = 0;
+  let turnsElapsed = 0;
+  let healthPotions = dungeonProg.healthPotions;
+  let greaterHealthPotions = dungeonProg.greaterHealthPotions;
+  let staminaPotions = dungeonProg.staminaPotions;
+  let openingLog = `Entered Gate ${safeDepth} (${theme.rank}-Rank · ${theme.realmName}). Manage your 4 attribute stamina bars (STR/AGI/VIT/END) and clear at least 1 challenge per tile to reach ${theme.boss.name}.`;
+
+  if (savedRun) {
+    const snapMap = new Map<string, SavedGateTileSnapshot>();
+    for (const ts of savedRun.tiles) {
+      snapMap.set(ts.id, ts);
+    }
+    for (const row of finalGrid) {
+      for (const tile of row) {
+        if (!tile) continue;
+        const snap = snapMap.get(tile.id);
+        if (!snap) continue;
+        tile.visited = Boolean(snap.visited);
+        tile.revealed = Boolean(snap.revealed);
+        const clearedSet = new Set(snap.clearedChallengeIds);
+        for (const ch of tile.challenges) {
+          if (clearedSet.has(ch.id)) {
+            ch.cleared = true;
+            if (ch.monster) {
+              ch.monster.hp = 0;
+            }
+          }
+        }
+      }
+    }
+
+    const candidateTile = finalGrid[savedRun.playerPos.y]?.[savedRun.playerPos.x];
+    if (candidateTile) {
+      playerPos = { x: savedRun.playerPos.x, y: savedRun.playerPos.y };
+    }
+    finalGrid = revealNeighbors(finalGrid, playerPos);
+
+    playerHp = Math.max(1, Math.min(stats.maxHp, Math.round(savedRun.playerHp)));
+    playerStamina = {
+      str: Math.max(0, Math.min(stats.maxStamina.str, Math.round(savedRun.playerStamina.str))),
+      agi: Math.max(0, Math.min(stats.maxStamina.agi, Math.round(savedRun.playerStamina.agi))),
+      vit: Math.max(0, Math.min(stats.maxStamina.vit, Math.round(savedRun.playerStamina.vit))),
+      end: Math.max(0, Math.min(stats.maxStamina.end, Math.round(savedRun.playerStamina.end))),
+    };
+    goldCollected = Math.max(0, Math.round(savedRun.goldCollected));
+    monstersSlain = Math.max(0, Math.round(savedRun.monstersSlain));
+    challengesCleared = Math.max(0, Math.round(savedRun.challengesCleared));
+    turnsElapsed = Math.max(0, Math.round(savedRun.turnsElapsed));
+    healthPotions = Math.max(0, Math.round(savedRun.healthPotions));
+    greaterHealthPotions = Math.max(0, Math.round(savedRun.greaterHealthPotions));
+    staminaPotions = Math.max(0, Math.round(savedRun.staminaPotions));
+
+    const currentTileName = finalGrid[playerPos.y]?.[playerPos.x]?.name ?? 'Gate Chamber';
+    openingLog = `Resumed Gate ${safeDepth} (${theme.rank}-Rank · ${theme.realmName}) at ${currentTileName}.`;
+  }
 
   return {
     depth: safeDepth,
+    seed,
     gateRank: theme.rank,
     realmName: theme.realmName,
     accentHex: theme.accentHex,
     floorHex: theme.floorHex,
     wallHex: theme.wallHex,
     gridSize: DUNGEON_GRID_SIZE,
-    grid: revealedGrid,
-    playerPos: startPos,
+    grid: finalGrid,
+    playerPos,
     bossPos,
     playerLevel: profile.level,
-    playerHp: stats.maxHp,
+    playerHp,
     playerMaxHp: stats.maxHp,
-    playerStamina: stats.maxStamina,
-    playerMaxStamina: stats.maxStamina,
+    playerStamina,
+    playerMaxStamina: cloneStamina(stats.maxStamina),
     stats,
     equippedExplorationAbilities,
     equippedCombatAbilities,
     activeCombatChallengeId: null,
     combatTurnNumber: 0,
-    goldCollected: 0,
-    monstersSlain: 0,
-    challengesCleared: 0,
-    turnsElapsed: 0,
-    healthPotions: dungeonProg.healthPotions,
-    greaterHealthPotions: dungeonProg.greaterHealthPotions,
-    staminaPotions: dungeonProg.staminaPotions,
+    goldCollected,
+    monstersSlain,
+    challengesCleared,
+    turnsElapsed,
+    healthPotions,
+    greaterHealthPotions,
+    staminaPotions,
     status: 'exploring',
     log: [
       {
         id: 1,
         tone: 'system',
-        text: `Entered Gate ${safeDepth} (${theme.rank}-Rank · ${theme.realmName}). Clear at least 1 challenge in a tile to unlock adjacent paths and reach ${theme.boss.name}.`,
+        text: openingLog,
       },
     ],
     nextLogId: 2,
+  };
+}
+
+/**
+ * Extracts a compact Firestore-storable snapshot of the player's current in-gate progress
+ * so they can resume mid-run across tab switches or reloads.
+ */
+export function extractSavedGateActiveRun(run: DungeonRunState): SavedGateActiveRun {
+  const tiles: SavedGateTileSnapshot[] = [];
+  for (const row of run.grid) {
+    for (const tile of row) {
+      if (!tile) continue;
+      tiles.push({
+        id: tile.id,
+        x: tile.x,
+        y: tile.y,
+        visited: tile.visited,
+        revealed: tile.revealed,
+        clearedChallengeIds: tile.challenges.filter((c) => c.cleared).map((c) => c.id),
+      });
+    }
+  }
+  return {
+    playerPos: { x: run.playerPos.x, y: run.playerPos.y },
+    playerHp: run.playerHp,
+    playerStamina: cloneStamina(run.playerStamina),
+    goldCollected: run.goldCollected,
+    monstersSlain: run.monstersSlain,
+    challengesCleared: run.challengesCleared,
+    turnsElapsed: run.turnsElapsed,
+    healthPotions: run.healthPotions,
+    greaterHealthPotions: run.greaterHealthPotions,
+    staminaPotions: run.staminaPotions,
+    tiles,
+  };
+}
+
+/**
+ * Builds the initial per-user SavedDungeonGate record when entering a Gate for the first time.
+ */
+export function createSavedGateRecord(
+  hunterId: string,
+  run: DungeonRunState,
+  includeActiveRun = true
+): Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'> {
+  let tileCount = 0;
+  let bossName = getGateThemeForDepth(run.depth).boss.name;
+  for (const row of run.grid) {
+    for (const tile of row) {
+      if (!tile) continue;
+      tileCount += 1;
+      if (tile.kind === 'boss') {
+        const bossCh = tile.challenges.find((c) => c.monster?.isBoss);
+        if (bossCh?.monster?.name) bossName = bossCh.monster.name;
+      }
+    }
+  }
+  return {
+    id: getGateDocId(run.depth),
+    hunterId,
+    depth: run.depth,
+    seed: run.seed,
+    gateRank: run.gateRank,
+    realmName: run.realmName,
+    bossName,
+    tileCount,
+    cleared: false,
+    clearCount: 0,
+    bestTurns: 0,
+    lastEnteredAtIso: new Date().toISOString(),
+    lastClearedAtIso: '',
+    activeRun: includeActiveRun ? extractSavedGateActiveRun(run) : null,
   };
 }
 
@@ -950,7 +1129,8 @@ export function canLeaveCurrentTile(state: DungeonRunState): boolean {
 
 /**
  * Estimates the player's success probability (0.08 .. 0.96) for an Exploration challenge
- * using a given Exploration ability, directly scaling off effective STR/AGI/VIT/END + gear.
+ * using a given Exploration ability, directly scaling off effective STR/AGI/VIT/END + gear
+ * AND the matching attribute's stamina momentum (Fresh +8%, Fatigued -10%).
  */
 export function estimateExplorationChance(
   state: DungeonRunState,
@@ -963,12 +1143,20 @@ export function estimateExplorationChance(
   const effectivePower = (statVal + state.playerLevel * 0.45) * mult * matchMul;
   const ratio = effectivePower / Math.max(1, challenge.difficultyRating);
 
-  const rawChance = 0.56 + (ratio - 1) * 0.68;
+  const staminaState = getAttributeStaminaState(
+    state.playerStamina[ability.stat],
+    state.playerMaxStamina[ability.stat]
+  );
+  const staminaModifier =
+    staminaState === 'fresh' ? 0.08 : staminaState === 'fatigued' ? -0.1 : 0;
+
+  const rawChance = 0.56 + (ratio - 1) * 0.68 + staminaModifier;
   return Math.max(0.08, Math.min(0.96, rawChance));
 }
 
 /**
  * Moves the player to an adjacent connected tile once at least 1 challenge on the current tile is cleared.
+ * Recovers a modest +4 stamina across all 4 attribute pools during travel.
  */
 export function moveToAdjacentTile(
   prevState: DungeonRunState,
@@ -1016,12 +1204,17 @@ export function moveToAdjacentTile(
 
   const nextPos: GridPoint = { x: targetX, y: targetY };
   const nextGrid = revealNeighbors(prevState.grid, nextPos);
-  const nextStamina = Math.min(prevState.playerMaxStamina, prevState.playerStamina + 6);
+  const nextStamina: AttributeStamina = {
+    str: Math.min(prevState.playerMaxStamina.str, prevState.playerStamina.str + 4),
+    agi: Math.min(prevState.playerMaxStamina.agi, prevState.playerStamina.agi + 4),
+    vit: Math.min(prevState.playerMaxStamina.vit, prevState.playerStamina.vit + 4),
+    end: Math.min(prevState.playerMaxStamina.end, prevState.playerStamina.end + 4),
+  };
   const entry = appendLog(
     prevState.log,
     prevState.nextLogId,
     'system',
-    `Entered ${dest.name} (${dest.challenges.length} challenge${dest.challenges.length === 1 ? '' : 's'} detected).`
+    `Entered ${dest.name} (${dest.challenges.length} challenge${dest.challenges.length === 1 ? '' : 's'} detected · +4 all STA).`
   );
 
   return {
@@ -1039,7 +1232,78 @@ export function moveToAdjacentTile(
 }
 
 /**
+ * Tactical recovery during exploration: restores 35% of all 4 attribute stamina bars
+ * at the cost of Gate miasma exhaustion damage (12% Max HP, min 6 HP) so it cannot be spammed freely.
+ */
+export function restInDungeonChamber(prevState: DungeonRunState): DungeonStepResult {
+  if (prevState.status !== 'exploring' || prevState.activeCombatChallengeId !== null) {
+    return { state: prevState, events: [] };
+  }
+  if (!isAnyStaminaBelowMax(prevState.playerStamina, prevState.playerMaxStamina)) {
+    const entry = appendLog(
+      prevState.log,
+      prevState.nextLogId,
+      'system',
+      'All 4 attribute stamina bars are already full.'
+    );
+    return {
+      state: { ...prevState, log: entry.log, nextLogId: entry.nextLogId },
+      events: [],
+    };
+  }
+
+  const nextStamina = cloneStamina(prevState.playerStamina);
+  for (const key of STAT_KEYS) {
+    const gain = Math.max(12, Math.round(prevState.playerMaxStamina[key] * 0.35));
+    nextStamina[key] = Math.min(prevState.playerMaxStamina[key], nextStamina[key] + gain);
+  }
+
+  const miasmaDamage = Math.max(6, Math.round(prevState.playerMaxHp * 0.12));
+  const playerHp = Math.max(0, prevState.playerHp - miasmaDamage);
+  const events: DungeonEventType[] = ['guard', 'hurt'];
+  let status: DungeonRunStatus = prevState.status;
+
+  let log = prevState.log;
+  let nextLogId = prevState.nextLogId;
+  const restEntry = appendLog(
+    log,
+    nextLogId,
+    'heal',
+    `Rested in chamber: recovered +35% STR/AGI/VIT/END Stamina, but Gate miasma drained ${miasmaDamage} HP.`
+  );
+  log = restEntry.log;
+  nextLogId = restEntry.nextLogId;
+
+  if (playerHp <= 0) {
+    status = 'defeat';
+    events.push('defeat');
+    const defeatEntry = appendLog(
+      log,
+      nextLogId,
+      'enemy',
+      `Succumbed to Gate miasma in Gate ${prevState.depth}. Emergency recall recovered ${Math.floor(prevState.goldCollected * 0.5)} Gold.`
+    );
+    log = defeatEntry.log;
+    nextLogId = defeatEntry.nextLogId;
+  }
+
+  return {
+    state: {
+      ...prevState,
+      playerHp,
+      playerStamina: nextStamina,
+      turnsElapsed: prevState.turnsElapsed + 1,
+      status,
+      log,
+      nextLogId,
+    },
+    events,
+  };
+}
+
+/**
  * Attempts an Exploration challenge in the current tile using one of the 4 equipped Exploration abilities.
+ * Always requires and consumes the matching attribute's stamina bar — even when the attempt fails!
  */
 export function attemptExplorationChallenge(
   prevState: DungeonRunState,
@@ -1062,12 +1326,16 @@ export function attemptExplorationChallenge(
   const ability = prevState.equippedExplorationAbilities.find((a) => a.id === abilityId);
   if (!ability) return { state: prevState, events: [] };
 
-  if (prevState.playerStamina < ability.staminaCost) {
+  const statKey = ability.stat;
+  const statAbbr = statKey.toUpperCase();
+  const requiredCost = Math.max(1, ability.staminaCost);
+
+  if (prevState.playerStamina[statKey] < requiredCost) {
     const entry = appendLog(
       prevState.log,
       prevState.nextLogId,
       'system',
-      `Need ${ability.staminaCost} Stamina for ${ability.name}. Drink a Stamina Potion or use an Endurance ability.`
+      `Need ${requiredCost} ${statAbbr} Stamina for ${ability.name}. Rally with an END ability, Rest in Chamber, or drink a Stamina Potion.`
     );
     return {
       state: { ...prevState, log: entry.log, nextLogId: entry.nextLogId },
@@ -1081,14 +1349,17 @@ export function attemptExplorationChallenge(
   const events: DungeonEventType[] = [];
 
   let playerHp = prevState.playerHp;
-  let playerStamina = Math.max(0, prevState.playerStamina - ability.staminaCost);
+  // Unconditionally deduct matching attribute stamina BEFORE resolving success/failure
+  const playerStamina = cloneStamina(prevState.playerStamina);
+  playerStamina[statKey] = Math.max(0, playerStamina[statKey] - requiredCost);
+
   let goldCollected = prevState.goldCollected;
   let challengesCleared = prevState.challengesCleared;
   let log = prevState.log;
   let nextLogId = prevState.nextLogId;
   let status: DungeonRunStatus = prevState.status;
 
-  let nextGrid = prevState.grid.map((row) =>
+  const nextGrid = prevState.grid.map((row) =>
     row.map((cell) =>
       cell
         ? {
@@ -1112,7 +1383,7 @@ export function attemptExplorationChallenge(
     const chRef = tileRef.challenges.find((c) => c.id === challengeId)!;
     chRef.cleared = true;
 
-    const perks: string[] = [`+${totalGold}g`];
+    const perks: string[] = [`+${totalGold}g`, `-${requiredCost} ${statAbbr} STA`];
     if (ability.healPercentOnSuccess) {
       const heal = Math.max(4, Math.round(prevState.playerMaxHp * ability.healPercentOnSuccess));
       const before = playerHp;
@@ -1121,8 +1392,13 @@ export function attemptExplorationChallenge(
     }
     if (ability.staminaGainOnSuccess) {
       const gain = ability.staminaGainOnSuccess;
-      playerStamina = Math.min(prevState.playerMaxStamina, playerStamina + gain);
-      perks.push(`+${gain} STA`);
+      for (const rallyStat of ['str', 'agi', 'vit'] as AbilityStat[]) {
+        playerStamina[rallyStat] = Math.min(
+          prevState.playerMaxStamina[rallyStat],
+          playerStamina[rallyStat] + gain
+        );
+      }
+      perks.push(`+${gain} STR/AGI/VIT STA`);
     }
     if (ability.revealBonus) {
       // Reveal 1 random unrevealed room tile on the dungeon map
@@ -1143,7 +1419,7 @@ export function attemptExplorationChallenge(
       log,
       nextLogId,
       'loot',
-      `${ability.name} (${ability.stat.toUpperCase()}) cleared "${challenge.title}" · ${perks.join(' · ')}.`
+      `${ability.name} (${statAbbr}) cleared "${challenge.title}" · ${perks.join(' · ')}.`
     );
     log = entry.log;
     nextLogId = entry.nextLogId;
@@ -1157,7 +1433,7 @@ export function attemptExplorationChallenge(
       log,
       nextLogId,
       'enemy',
-      `${ability.name} fell short against "${challenge.title}" — took ${damage} hazard damage.`
+      `${ability.name} fell short against "${challenge.title}" — spent ${requiredCost} ${statAbbr} STA and took ${damage} hazard damage.`
     );
     log = entry.log;
     nextLogId = entry.nextLogId;
@@ -1230,9 +1506,96 @@ export function startTileCombat(
   };
 }
 
+function resolveEnemyCounterTurn(params: {
+  monster: DungeonMonster;
+  prevState: DungeonRunState;
+  playerHp: number;
+  goldCollected: number;
+  damageReduction: number;
+  dodgeBonus: number;
+  weakenEnemyPercent: number;
+  rng: () => number;
+  log: DungeonLogEntry[];
+  nextLogId: number;
+  events: DungeonEventType[];
+}): {
+  playerHp: number;
+  status: DungeonRunStatus;
+  activeCombatChallengeId: string | null;
+  log: DungeonLogEntry[];
+  nextLogId: number;
+} {
+  const { monster, prevState, rng, events } = params;
+  let { playerHp, log, nextLogId } = params;
+  let status: DungeonRunStatus = prevState.status;
+  let activeCombatChallengeId: string | null = prevState.activeCombatChallengeId;
+
+  monster.turnCounter += 1;
+  if (monster.isBoss && !monster.charging && monster.turnCounter % 3 === 0) {
+    monster.charging = true;
+    const chargeEntry = appendLog(
+      log,
+      nextLogId,
+      'enemy',
+      `${monster.name} gathers dark mana for a devastating strike next turn! Use a VIT guard, AGI dodge, or Catch Breath.`
+    );
+    log = chargeEntry.log;
+    nextLogId = chargeEntry.nextLogId;
+  } else {
+    const dodgeChance = Math.min(0.68, prevState.stats.dodgeChance + params.dodgeBonus);
+    if (!monster.charging && rng() < dodgeChance) {
+      const dodgeEntry = appendLog(
+        log,
+        nextLogId,
+        'player',
+        `Evaded ${monster.name}'s counterattack!`
+      );
+      log = dodgeEntry.log;
+      nextLogId = dodgeEntry.nextLogId;
+    } else {
+      const wasCharging = monster.charging;
+      monster.charging = false;
+      const weakenMul = 1 - params.weakenEnemyPercent;
+      const rawAtk = (wasCharging ? monster.attack * 1.65 : monster.attack) * weakenMul;
+      const mitigated = Math.max(1, Math.round(rawAtk - prevState.stats.defense * 0.72));
+      const reductionMul = 1 - params.damageReduction;
+      const finalDamage = Math.max(1, Math.round(mitigated * reductionMul));
+
+      playerHp = Math.max(0, playerHp - finalDamage);
+      events.push('hurt');
+
+      const enemyEntry = appendLog(
+        log,
+        nextLogId,
+        'enemy',
+        `${monster.name} ${wasCharging ? 'unleashes a crushing blow' : 'strikes'} for ${finalDamage} dmg${params.damageReduction > 0 ? ' (braced)' : ''}.`
+      );
+      log = enemyEntry.log;
+      nextLogId = enemyEntry.nextLogId;
+
+      if (playerHp <= 0) {
+        status = 'defeat';
+        activeCombatChallengeId = null;
+        events.push('defeat');
+        const defeatEntry = appendLog(
+          log,
+          nextLogId,
+          'enemy',
+          `Fallen inside Gate ${prevState.depth}. Emergency recall recovered ${Math.floor(params.goldCollected * 0.5)} Gold.`
+        );
+        log = defeatEntry.log;
+        nextLogId = defeatEntry.nextLogId;
+      }
+    }
+  }
+
+  return { playerHp, status, activeCombatChallengeId, log, nextLogId };
+}
+
 /**
  * Executes one player turn + enemy counter-turn in active tile combat using 1 of the 4
- * equipped stat-linked Combat abilities (STR, AGI, VIT, END).
+ * equipped stat-linked Combat abilities (STR, AGI, VIT, END), spending that attribute's stamina bar
+ * and applying Fresh (+12% power) or Fatigued (-15% power) momentum.
  */
 export function executeCombatAbilityTurn(
   prevState: DungeonRunState,
@@ -1251,12 +1614,16 @@ export function executeCombatAbilityTurn(
   const ability = prevState.equippedCombatAbilities.find((a) => a.id === abilityId);
   if (!ability) return { state: prevState, events: [] };
 
-  if (prevState.playerStamina < ability.staminaCost) {
+  const statKey = ability.stat;
+  const statAbbr = statKey.toUpperCase();
+  const cost = Math.max(0, ability.staminaCost);
+
+  if (prevState.playerStamina[statKey] < cost) {
     const entry = appendLog(
       prevState.log,
       prevState.nextLogId,
       'system',
-      `Need ${ability.staminaCost} Stamina for ${ability.name}. Use a 0-cost ability or Stamina Potion.`
+      `Need ${cost} ${statAbbr} Stamina for ${ability.name}. Use Catch Breath, an Endurance ability, or a Stamina Potion.`
     );
     return {
       state: { ...prevState, log: entry.log, nextLogId: entry.nextLogId },
@@ -1264,9 +1631,18 @@ export function executeCombatAbilityTurn(
     };
   }
 
+  const staminaState = getAttributeStaminaState(
+    prevState.playerStamina[statKey],
+    prevState.playerMaxStamina[statKey]
+  );
+  const staminaPowerMul =
+    staminaState === 'fresh' ? 1.12 : staminaState === 'fatigued' ? 0.85 : 1.0;
+
   const events: DungeonEventType[] = [];
   let playerHp = prevState.playerHp;
-  let playerStamina = Math.max(0, prevState.playerStamina - ability.staminaCost);
+  const playerStamina = cloneStamina(prevState.playerStamina);
+  playerStamina[statKey] = Math.max(0, playerStamina[statKey] - cost);
+
   let goldCollected = prevState.goldCollected;
   let monstersSlain = prevState.monstersSlain;
   let challengesCleared = prevState.challengesCleared;
@@ -1292,10 +1668,10 @@ export function executeCombatAbilityTurn(
   const challengeRef = tileRef.challenges.find((c) => c.id === activeChallenge.id)!;
   const monster = challengeRef.monster!;
 
-  // 1) Player Turn: Ability scales directly with effectiveStats[ability.stat] + gear attack
-  const statVal = prevState.stats.effectiveStats[ability.stat];
+  // 1) Player Turn: Ability scales directly with effectiveStats[ability.stat] + gear attack + stamina momentum
+  const statVal = prevState.stats.effectiveStats[statKey];
   const basePower = prevState.stats.attack * 0.62 + statVal * 1.38;
-  const dmgMult = ability.damageMultiplier ?? 1.0;
+  const dmgMult = (ability.damageMultiplier ?? 1.0) * staminaPowerMul;
   const pierce = ability.armorPierce ?? 0;
   const effectiveEnemyDef = monster.defense * (1 - pierce) * 0.62;
   const critChance = Math.min(0.85, prevState.stats.critChance + (ability.critBonus ?? 0));
@@ -1309,8 +1685,11 @@ export function executeCombatAbilityTurn(
   monster.hp = Math.max(0, monster.hp - damage);
   events.push(isCrit ? 'crit' : ability.damageReduction ? 'guard' : 'hit');
 
-  // Apply immediate self-effects (heal / stamina recovery)
+  // Apply immediate self-effects (heal / END rallying STR, AGI, VIT stamina)
   const effectNotes: string[] = [];
+  if (staminaState === 'fresh') effectNotes.push('Fresh +12%');
+  if (staminaState === 'fatigued') effectNotes.push('Fatigued -15%');
+
   if (ability.healPercent) {
     const vitScale = 1 + prevState.stats.effectiveStats.vit * 0.006;
     const healAmt = Math.max(4, Math.round(prevState.playerMaxHp * ability.healPercent * vitScale));
@@ -1321,8 +1700,13 @@ export function executeCombatAbilityTurn(
   if (ability.staminaRestore) {
     const endBonus = Math.floor(prevState.stats.effectiveStats.end * 0.15);
     const stamAmt = ability.staminaRestore + endBonus;
-    playerStamina = Math.min(prevState.playerMaxStamina, playerStamina + stamAmt);
-    effectNotes.push(`+${stamAmt} STA`);
+    for (const rallyStat of ['str', 'agi', 'vit'] as AbilityStat[]) {
+      playerStamina[rallyStat] = Math.min(
+        prevState.playerMaxStamina[rallyStat],
+        playerStamina[rallyStat] + stamAmt
+      );
+    }
+    effectNotes.push(`+${stamAmt} STR/AGI/VIT STA`);
   }
 
   // Check if enemy defeated
@@ -1338,7 +1722,7 @@ export function executeCombatAbilityTurn(
       log,
       nextLogId,
       'loot',
-      `${ability.name} (${ability.stat.toUpperCase()}) defeated ${monster.name}${isCrit ? ' (CRIT!)' : ''} for ${damage} dmg · +${monster.goldDrop} Gold.`
+      `${ability.name} (${statAbbr}) defeated ${monster.name}${isCrit ? ' (CRIT!)' : ''} for ${damage} dmg · +${monster.goldDrop} Gold.`
     );
     log = killEntry.log;
     nextLogId = killEntry.nextLogId;
@@ -1382,86 +1766,122 @@ export function executeCombatAbilityTurn(
     log,
     nextLogId,
     'player',
-    `${ability.name} (${ability.stat.toUpperCase()}) hit ${monster.name}${isCrit ? ' (CRIT!)' : ''} for ${damage} dmg${effectNotes.length > 0 ? ` · ${effectNotes.join(', ')}` : ''}.`
+    `${ability.name} (${statAbbr} -${cost} STA) hit ${monster.name}${isCrit ? ' (CRIT!)' : ''} for ${damage} dmg${effectNotes.length > 0 ? ` · ${effectNotes.join(', ')}` : ''}.`
   );
   log = hitEntry.log;
   nextLogId = hitEntry.nextLogId;
 
   // 2) Enemy Turn
-  monster.turnCounter += 1;
-  if (monster.isBoss && !monster.charging && monster.turnCounter % 3 === 0) {
-    monster.charging = true;
-    const chargeEntry = appendLog(
-      log,
-      nextLogId,
-      'enemy',
-      `${monster.name} gathers dark mana for a devastating strike next turn! Use a VIT guard or AGI dodge ability.`
-    );
-    log = chargeEntry.log;
-    nextLogId = chargeEntry.nextLogId;
-  } else {
-    const dodgeChance = Math.min(0.68, prevState.stats.dodgeChance + (ability.dodgeBonus ?? 0));
-    if (!monster.charging && rng() < dodgeChance) {
-      const dodgeEntry = appendLog(
-        log,
-        nextLogId,
-        'player',
-        `Evaded ${monster.name}'s counterattack!`
-      );
-      log = dodgeEntry.log;
-      nextLogId = dodgeEntry.nextLogId;
-    } else {
-      const wasCharging = monster.charging;
-      monster.charging = false;
-      const weakenMul = 1 - (ability.weakenEnemyPercent ?? 0);
-      const rawAtk = (wasCharging ? monster.attack * 1.65 : monster.attack) * weakenMul;
-      const mitigated = Math.max(1, Math.round(rawAtk - prevState.stats.defense * 0.72));
-      const reductionMul = 1 - (ability.damageReduction ?? 0);
-      const finalDamage = Math.max(1, Math.round(mitigated * reductionMul));
-
-      playerHp = Math.max(0, playerHp - finalDamage);
-      events.push('hurt');
-
-      const enemyEntry = appendLog(
-        log,
-        nextLogId,
-        'enemy',
-        `${monster.name} ${wasCharging ? 'unleashes a crushing blow' : 'strikes'} for ${finalDamage} dmg${ability.damageReduction ? ' (reduced)' : ''}.`
-      );
-      log = enemyEntry.log;
-      nextLogId = enemyEntry.nextLogId;
-
-      if (playerHp <= 0) {
-        status = 'defeat';
-        activeCombatChallengeId = null;
-        events.push('defeat');
-        const defeatEntry = appendLog(
-          log,
-          nextLogId,
-          'enemy',
-          `Fallen inside Gate ${prevState.depth}. Emergency recall recovered ${Math.floor(goldCollected * 0.5)} Gold.`
-        );
-        log = defeatEntry.log;
-        nextLogId = defeatEntry.nextLogId;
-      }
-    }
-  }
+  const counter = resolveEnemyCounterTurn({
+    monster,
+    prevState,
+    playerHp,
+    goldCollected,
+    damageReduction: ability.damageReduction ?? 0,
+    dodgeBonus: ability.dodgeBonus ?? 0,
+    weakenEnemyPercent: ability.weakenEnemyPercent ?? 0,
+    rng,
+    log,
+    nextLogId,
+    events,
+  });
 
   return {
     state: {
       ...prevState,
       grid: nextGrid,
-      playerHp,
+      playerHp: counter.playerHp,
       playerStamina,
-      activeCombatChallengeId,
+      activeCombatChallengeId: counter.activeCombatChallengeId,
       combatTurnNumber: prevState.combatTurnNumber + 1,
       goldCollected,
       monstersSlain,
       challengesCleared,
       turnsElapsed: prevState.turnsElapsed + 1,
-      status,
-      log,
-      nextLogId,
+      status: counter.status,
+      log: counter.log,
+      nextLogId: counter.nextLogId,
+    },
+    events,
+  };
+}
+
+/**
+ * Tactical 0-stamina combat turn: skips attacking to brace (+20% damage reduction)
+ * and recover 35% (+ END bonus) across all 4 attribute stamina bars.
+ */
+export function executeCombatCatchBreath(
+  prevState: DungeonRunState,
+  rng: () => number = Math.random
+): DungeonStepResult {
+  if (prevState.status !== 'exploring' || !prevState.activeCombatChallengeId) {
+    return { state: prevState, events: [] };
+  }
+
+  const activeChallenge = getActiveCombatChallenge(prevState);
+  if (!activeChallenge || !activeChallenge.monster || activeChallenge.cleared) {
+    return { state: prevState, events: [] };
+  }
+
+  const events: DungeonEventType[] = ['guard'];
+  const playerStamina = cloneStamina(prevState.playerStamina);
+  const endBonus = Math.floor(prevState.stats.effectiveStats.end * 0.2);
+
+  for (const key of STAT_KEYS) {
+    const gain = Math.max(10, Math.round(prevState.playerMaxStamina[key] * 0.35) + endBonus);
+    playerStamina[key] = Math.min(prevState.playerMaxStamina[key], playerStamina[key] + gain);
+  }
+
+  const nextGrid = prevState.grid.map((row) =>
+    row.map((cell) =>
+      cell
+        ? {
+            ...cell,
+            challenges: cell.challenges.map((c) => ({
+              ...c,
+              monster: c.monster ? { ...c.monster } : undefined,
+            })),
+          }
+        : null
+    )
+  );
+  const tileRef = nextGrid[prevState.playerPos.y][prevState.playerPos.x]!;
+  const challengeRef = tileRef.challenges.find((c) => c.id === activeChallenge.id)!;
+  const monster = challengeRef.monster!;
+
+  const braceEntry = appendLog(
+    prevState.log,
+    prevState.nextLogId,
+    'heal',
+    'Caught breath & braced (-20% incoming dmg): recovered +35% STR/AGI/VIT/END Stamina.'
+  );
+
+  const counter = resolveEnemyCounterTurn({
+    monster,
+    prevState,
+    playerHp: prevState.playerHp,
+    goldCollected: prevState.goldCollected,
+    damageReduction: 0.2,
+    dodgeBonus: 0,
+    weakenEnemyPercent: 0,
+    rng,
+    log: braceEntry.log,
+    nextLogId: braceEntry.nextLogId,
+    events,
+  });
+
+  return {
+    state: {
+      ...prevState,
+      grid: nextGrid,
+      playerHp: counter.playerHp,
+      playerStamina,
+      activeCombatChallengeId: counter.activeCombatChallengeId,
+      combatTurnNumber: prevState.combatTurnNumber + 1,
+      turnsElapsed: prevState.turnsElapsed + 1,
+      status: counter.status,
+      log: counter.log,
+      nextLogId: counter.nextLogId,
     },
     events,
   };
@@ -1523,21 +1943,29 @@ export function useDungeonPotion(
     };
   }
 
-  if (prevState.staminaPotions <= 0 || prevState.playerStamina >= prevState.playerMaxStamina) {
+  if (
+    prevState.staminaPotions <= 0 ||
+    !isAnyStaminaBelowMax(prevState.playerStamina, prevState.playerMaxStamina)
+  ) {
     return { state: prevState, events: [] };
   }
-  const restore = Math.max(18, Math.round(prevState.playerMaxStamina * 0.6));
-  const nextStam = Math.min(prevState.playerMaxStamina, prevState.playerStamina + restore);
+
+  const nextStamina = cloneStamina(prevState.playerStamina);
+  for (const key of STAT_KEYS) {
+    const restore = Math.max(16, Math.round(prevState.playerMaxStamina[key] * 0.6));
+    nextStamina[key] = Math.min(prevState.playerMaxStamina[key], nextStamina[key] + restore);
+  }
+
   const entry = appendLog(
     prevState.log,
     prevState.nextLogId,
     'heal',
-    `Drank Stamina Potion (+${nextStam - prevState.playerStamina} Stamina).`
+    'Drank Stamina Potion (+60% STR, AGI, VIT & END Stamina).'
   );
   return {
     state: {
       ...prevState,
-      playerStamina: nextStam,
+      playerStamina: nextStamina,
       staminaPotions: prevState.staminaPotions - 1,
       log: entry.log,
       nextLogId: entry.nextLogId,

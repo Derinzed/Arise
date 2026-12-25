@@ -3,15 +3,22 @@ import { CalendarPlus, CheckCircle2, Clock, Moon, XCircle } from 'lucide-react';
 import { DAY_OF_WEEK_LABELS, WEEKLY_FEEDBACK_CONFIG } from '../data/config/progression';
 import { EXERCISE_BY_ID } from '../data/exercises';
 import { formatReadableDate } from '../lib/dateUtils';
-import type { DailyQuestDay, MonthlyPlan } from '../types/arise';
+import { getExerciseUnitLabel, toDisplayTarget } from '../lib/unitUtils';
+import type { DailyQuestDay, MonthlyPlan, UnitSystem } from '../types/arise';
 
 interface Props {
   plan: MonthlyPlan | null;
   todayDateKey: string;
+  unitSystem: UnitSystem;
   onOpenNextMonthModal: () => void;
 }
 
-export const ScheduleView: React.FC<Props> = ({ plan, todayDateKey, onOpenNextMonthModal }) => {
+export const ScheduleView: React.FC<Props> = ({
+  plan,
+  todayDateKey,
+  unitSystem,
+  onOpenNextMonthModal,
+}) => {
   const [selectedDay, setSelectedDay] = useState<DailyQuestDay | null>(() => {
     if (!plan) return null;
     return plan.days.find((d) => d.date === todayDateKey) ?? plan.days[0] ?? null;
@@ -155,7 +162,8 @@ export const ScheduleView: React.FC<Props> = ({ plan, todayDateKey, onOpenNextMo
                       >
                         <span className="text-slate-200 truncate">{def.name}</span>
                         <span className="font-mono text-xs tabular-nums text-sky-300 shrink-0">
-                          {ex.target} {def.unitLabel}
+                          {toDisplayTarget(ex.target, def.metricType, unitSystem)}{' '}
+                          {getExerciseUnitLabel(def, unitSystem)}
                         </span>
                       </li>
                     );

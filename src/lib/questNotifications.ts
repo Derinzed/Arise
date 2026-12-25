@@ -1,5 +1,6 @@
 import { EXERCISE_BY_ID } from '../data/exercises';
-import type { DailyQuestDay } from '../types/arise';
+import { getExerciseUnitLabel, toDisplayTarget } from './unitUtils';
+import type { DailyQuestDay, UnitSystem } from '../types/arise';
 
 const ACK_DATE_KEY_PREFIX = 'arise:quest_ack_date:';
 const DEVICE_NOTIFIED_DATE_KEY_PREFIX = 'arise:quest_device_notified_date:';
@@ -86,12 +87,16 @@ export function shouldShowDailyQuestAlert(params: {
  * Formats a concise human-readable summary of today's quest requirements
  * for native Web/Android PWA device notifications.
  */
-export function formatQuestRequirementsSummary(day: DailyQuestDay): string {
+export function formatQuestRequirementsSummary(
+  day: DailyQuestDay,
+  unitSystem: UnitSystem = 'metric'
+): string {
   const parts = day.exercises.map((item) => {
     const def = EXERCISE_BY_ID[item.exerciseId];
     const name = def?.name ?? item.exerciseId;
-    const unit = def?.unitLabel ?? 'reps';
-    return `${name} (${item.target} ${unit})`;
+    const unit = def ? getExerciseUnitLabel(def, unitSystem) : 'reps';
+    const target = def ? toDisplayTarget(item.target, def.metricType, unitSystem) : item.target;
+    return `${name} (${target} ${unit})`;
   });
   if (parts.length === 0) {
     return `${day.focusTitle} — Open Arise to begin your daily quest.`;
@@ -165,15 +170,16 @@ export async function dispatchSystemQuestDeviceNotification(params: {
   uid: string;
   username: string;
   day: DailyQuestDay;
+  unitSystem?: UnitSystem;
   force?: boolean;
 }): Promise<boolean> {
-  const { uid, username, day, force = false } = params;
+  const { uid, username, day, unitSystem = 'metric', force = false } = params;
   if (getDeviceNotificationState() !== 'granted') return false;
   if (!force && !isDeviceAlertsPreferenceEnabled(uid)) return false;
   if (!force && getLastDeviceNotifiedDate(uid) === day.date) return false;
 
   const title = `Arise · New Daily Quest (${day.focusTitle})`;
-  const body = `Player ${username}: ${formatQuestRequirementsSummary(day)}`;
+  const body = `Player ${username}: ${formatQuestRequirementsSummary(day, unitSystem)}`;
   const options: NotificationOptions = {
     body,
     icon: '/pwa-192x192.png',

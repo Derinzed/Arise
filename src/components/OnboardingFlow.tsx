@@ -197,7 +197,7 @@ export const OnboardingFlow: React.FC<Props> = ({ profile, saving, onComplete })
                     unitSystem === 'imperial' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-400'
                   }`}
                 >
-                  Imperial (lbs / ft)
+                  Imperial (lbs / ft / mi)
                 </button>
                 <button
                   type="button"
@@ -206,7 +206,7 @@ export const OnboardingFlow: React.FC<Props> = ({ profile, saving, onComplete })
                     unitSystem === 'metric' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-400'
                   }`}
                 >
-                  Metric (kg / cm)
+                  Metric (kg / cm / km)
                 </button>
               </div>
             </div>

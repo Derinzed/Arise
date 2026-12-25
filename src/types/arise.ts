@@ -112,13 +112,6 @@ export interface GearItem {
   rarity: 'common' | 'rare' | 'epic' | 'legendary' | 'monarch';
   description: string;
   statBonus: Partial<HunterStats>;
-  combatBonus?: {
-    attack?: number;
-    defense?: number;
-    maxHp?: number;
-    maxStamina?: number;
-    critChance?: number; // 0..1
-  };
   accentColor: string;
 }
 
@@ -135,10 +128,6 @@ export interface DungeonShopItem {
   effect?: {
     healPercent?: number;
     staminaPercent?: number;
-    attack?: number;
-    defense?: number;
-    maxHp?: number;
-    maxStamina?: number;
   };
 }
 
@@ -156,6 +145,48 @@ export interface DungeonProgress {
   equippedAccessoryId: string;
   equippedExplorationAbilityIds?: string[];
   equippedCombatAbilityIds?: string[];
+}
+
+export interface SavedGateTileSnapshot {
+  id: string;
+  x: number;
+  y: number;
+  visited: boolean;
+  revealed: boolean;
+  clearedChallengeIds: string[];
+}
+
+export interface SavedGateActiveRun {
+  playerPos: { x: number; y: number };
+  playerHp: number;
+  playerStamina: HunterStats;
+  goldCollected: number;
+  monstersSlain: number;
+  challengesCleared: number;
+  turnsElapsed: number;
+  healthPotions: number;
+  greaterHealthPotions: number;
+  staminaPotions: number;
+  tiles: SavedGateTileSnapshot[];
+}
+
+export interface SavedDungeonGate {
+  id: string;
+  hunterId: string;
+  depth: number;
+  seed: number;
+  gateRank: HunterRank;
+  realmName: string;
+  bossName: string;
+  tileCount: number;
+  cleared: boolean;
+  clearCount: number;
+  bestTurns: number;
+  lastEnteredAtIso: string;
+  lastClearedAtIso: string;
+  activeRun: SavedGateActiveRun | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface LevelUpReward {

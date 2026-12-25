@@ -1,13 +1,19 @@
 import React, { useState } from 'react';
 import { ExternalLink, Play, ShieldCheck, X } from 'lucide-react';
-import type { ExerciseDefinition } from '../types/arise';
+import { getExerciseUnitLabel, toDisplayTarget } from '../lib/unitUtils';
+import type { ExerciseDefinition, UnitSystem } from '../types/arise';
 
 interface Props {
   exercise: ExerciseDefinition | null;
+  unitSystem?: UnitSystem;
   onClose: () => void;
 }
 
-export const ExerciseVideoModal: React.FC<Props> = ({ exercise, onClose }) => {
+export const ExerciseVideoModal: React.FC<Props> = ({
+  exercise,
+  unitSystem = 'metric',
+  onClose,
+}) => {
   const [loadEmbed, setLoadEmbed] = useState(true);
 
   if (!exercise) return null;
@@ -111,7 +117,8 @@ export const ExerciseVideoModal: React.FC<Props> = ({ exercise, onClose }) => {
           <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-800 text-xs text-slate-400">
             <span>Muscles: {exercise.muscleGroups.join(', ')}</span>
             <span className="font-mono tabular-nums text-sky-300">
-              Base Target: {exercise.baseTarget} {exercise.unitLabel} · +{exercise.xpReward} XP · +1{' '}
+              Base Target: {toDisplayTarget(exercise.baseTarget, exercise.metricType, unitSystem)}{' '}
+              {getExerciseUnitLabel(exercise, unitSystem)} · +{exercise.xpReward} XP · +1{' '}
               {exercise.primaryStat.toUpperCase()}
             </span>
           </div>

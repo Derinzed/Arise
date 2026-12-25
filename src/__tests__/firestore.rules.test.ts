@@ -25,6 +25,7 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
         '/admins/{adminUid}',
         '/hunters/{hunterId}',
         '/hunters/{hunterId}/monthlyPlans/{planId}',
+        '/hunters/{hunterId}/gates/{gateId}',
       ])
     );
 
@@ -33,6 +34,7 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
     expect(rules).toContain('match /admins/{adminUid}');
     expect(rules).toContain('match /hunters/{hunterId}');
     expect(rules).toContain('match /monthlyPlans/{planId}');
+    expect(rules).toContain('match /gates/{gateId}');
   });
 
   it('enforces atomic one-time admin bootstrap lock, shadow field guards, server timestamps, and terminal plan locking', () => {
@@ -63,6 +65,9 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
     // Separated create-time full key guard and update-time affectedKeys allowlist
     expect(rules).toContain('function isValidNewHunterKeys(');
     expect(rules).toContain('function isValidDungeonMap(');
+    expect(rules).toContain('function isValidSavedGate(');
+    expect(rules).toContain('function isValidStaminaMap(');
+    expect(rules).toContain('incoming().seed == existing().seed');
     expect(rules).toContain('equippedExplorationAbilityIds');
     expect(rules).toContain('equippedCombatAbilityIds');
     expect(rules).toContain('equipmentType');

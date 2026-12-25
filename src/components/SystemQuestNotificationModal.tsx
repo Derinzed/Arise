@@ -18,7 +18,20 @@ import {
   type DeviceNotificationState,
   getTimeRemainingUntilMidnight,
 } from '../lib/questNotifications';
-import type { DailyQuestDay, ExerciseDefinition, HunterProfile } from '../types/arise';
+import {
+  applyDisplayProgressDelta,
+  getExerciseInputStep,
+  getExerciseStepSize,
+  getExerciseUnitLabel,
+  toDisplayCompleted,
+  toDisplayTarget,
+} from '../lib/unitUtils';
+import type {
+  DailyQuestDay,
+  ExerciseDefinition,
+  ExerciseMetricType,
+  HunterProfile,
+} from '../types/arise';
 
 interface Props {
   profile: HunterProfile;
@@ -62,11 +75,22 @@ export const SystemQuestNotificationModal: React.FC<Props> = ({
   const totalCount = day.exercises.length;
   const allCleared = day.status === 'completed' || (totalCount > 0 && completedCount === totalCount);
 
-  const handleAddCustomAmount = async (exerciseId: string, currentCompleted: number, target: number) => {
+  const handleAddCustomAmount = async (
+    exerciseId: string,
+    currentCompleted: number,
+    target: number,
+    metricType: ExerciseMetricType
+  ) => {
     const raw = customInputs[exerciseId];
     const delta = Number(raw);
     if (!Number.isFinite(delta) || delta <= 0) return;
-    const nextVal = Math.min(target, Number((currentCompleted + delta).toFixed(1)));
+    const nextVal = applyDisplayProgressDelta(
+      currentCompleted,
+      target,
+      delta,
+      metricType,
+      profile.unitSystem
+    );
     setCustomInputs((prev) => ({ ...prev, [exerciseId]: '' }));
     await onUpdateExerciseProgress(day.date, exerciseId, nextVal);
   };
@@ -142,7 +166,16 @@ export const SystemQuestNotificationModal: React.FC<Props> = ({
             const def = EXERCISE_BY_ID[item.exerciseId];
             if (!def) return null;
             const pct = Math.min(100, Math.round((item.completed / item.target) * 100));
-            const step = def.metricType === 'km' ? 0.5 : def.metricType === 'seconds' ? 15 : 5;
+            const unitLabel = getExerciseUnitLabel(def, profile.unitSystem);
+            const displayTarget = toDisplayTarget(item.target, def.metricType, profile.unitSystem);
+            const displayCompleted = toDisplayCompleted(
+              item.completed,
+              item.target,
+              def.metricType,
+              profile.unitSystem
+            );
+            const step = getExerciseStepSize(def.metricType, profile.unitSystem);
+            const inputStep = getExerciseInputStep(def.metricType);
             const customValue = customInputs[item.exerciseId] ?? '';
 
             return (
@@ -172,7 +205,7 @@ export const SystemQuestNotificationModal: React.FC<Props> = ({
 
                   <div className="flex items-center gap-2 shrink-0">
                     <span className="font-mono text-sm font-semibold tabular-nums text-sky-200">
-                      {item.completed} / {item.target} {def.unitLabel}
+                      {displayCompleted} / {displayTarget} {unitLabel}
                     </span>
                     <button
                       type="button"
@@ -202,12 +235,18 @@ export const SystemQuestNotificationModal: React.FC<Props> = ({
                       <button
                         type="button"
                         disabled={busy || item.completed <= 0}
-                        aria-label={`Subtract ${step} ${def.unitLabel} from ${def.name}`}
+                        aria-label={`Subtract ${step} ${unitLabel} from ${def.name}`}
                         onClick={() =>
                           void onUpdateExerciseProgress(
                             day.date,
                             item.exerciseId,
-                            Math.max(0, Number((item.completed - step).toFixed(1)))
+                            applyDisplayProgressDelta(
+                              item.completed,
+                              item.target,
+                              -step,
+                              def.metricType,
+                              profile.unitSystem
+                            )
                           )
                         }
                         className="min-h-[44px] min-w-[44px] rounded-lg border border-slate-700 hover:border-slate-500 disabled:opacity-35 text-slate-300 flex items-center justify-center transition-colors"
@@ -222,13 +261,19 @@ export const SystemQuestNotificationModal: React.FC<Props> = ({
                           void onUpdateExerciseProgress(
                             day.date,
                             item.exerciseId,
-                            Math.min(item.target, Number((item.completed + step).toFixed(1)))
+                            applyDisplayProgressDelta(
+                              item.completed,
+                              item.target,
+                              step,
+                              def.metricType,
+                              profile.unitSystem
+                            )
                           )
                         }
                         className="min-h-[44px] px-3.5 rounded-lg border border-sky-400/40 bg-sky-500/12 hover:bg-sky-500/22 text-sky-200 font-mono text-xs font-semibold tabular-nums inline-flex items-center gap-1 transition-colors"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        {step} {def.unitLabel}
+                        {step} {unitLabel}
                       </button>
 
                       <div className="flex items-center gap-1">
@@ -236,9 +281,9 @@ export const SystemQuestNotificationModal: React.FC<Props> = ({
                           type="number"
                           inputMode="decimal"
                           min={0}
-                          step={def.metricType === 'km' ? 0.1 : 1}
-                          placeholder={`+${def.unitLabel}`}
-                          aria-label={`Log custom ${def.unitLabel} for ${def.name}`}
+                          step={inputStep}
+                          placeholder={`+${unitLabel}`}
+                          aria-label={`Log custom ${unitLabel} for ${def.name}`}
                           value={customValue}
                           onChange={(e) =>
                             setCustomInputs((prev) => ({
@@ -252,7 +297,8 @@ export const SystemQuestNotificationModal: React.FC<Props> = ({
                               void handleAddCustomAmount(
                                 item.exerciseId,
                                 item.completed,
-                                item.target
+                                item.target,
+                                def.metricType
                               );
                             }
                           }}
@@ -265,7 +311,8 @@ export const SystemQuestNotificationModal: React.FC<Props> = ({
                             void handleAddCustomAmount(
                               item.exerciseId,
                               item.completed,
-                              item.target
+                              item.target,
+                              def.metricType
                             )
                           }
                           className="min-h-[44px] px-3 rounded-lg border border-slate-700 hover:border-sky-400/50 disabled:opacity-40 text-slate-200 text-xs font-semibold transition-colors"

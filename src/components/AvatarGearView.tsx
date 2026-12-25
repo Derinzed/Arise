@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Award, Bell, BellRing, Check, Lock, ShieldAlert, Sparkles } from 'lucide-react';
 import { ACHIEVEMENTS_CATALOG } from '../data/config/achievements';
+import { type AbilityStat, STAT_LABELS } from '../data/config/abilities';
 import { GEAR_CATALOG } from '../data/config/gear';
 import {
   DAY_OF_WEEK_LABELS,
@@ -10,6 +11,7 @@ import {
   getRankForLevel,
 } from '../data/config/progression';
 import { EXERCISE_BY_ID } from '../data/exercises';
+import { computePlayerCombatStats } from '../lib/dungeonEngine';
 import type { DeviceNotificationState } from '../lib/questNotifications';
 import { getPhysiquePrescription } from '../lib/workoutGenerator';
 import type {
@@ -51,6 +53,7 @@ interface Props {
 
 const HAIR_COLORS = ['#0F172A', '#1E293B', '#3B2F2F', '#7C2D12', '#CBD5E1', '#38BDF8'];
 const GLOW_COLORS = ['#38BDF8', '#22D3EE', '#60A5FA', '#818CF8', '#A855F7', '#F43F5E'];
+const STAT_ORDER: AbilityStat[] = ['str', 'agi', 'vit', 'end'];
 
 export const AvatarGearView: React.FC<Props> = ({
   profile,
@@ -101,6 +104,11 @@ export const AvatarGearView: React.FC<Props> = ({
   const rank = getRankForLevel(profile.level);
 
   const hasChanges = JSON.stringify(draft) !== JSON.stringify(profile.avatar);
+
+  const previewStats = useMemo(
+    () => computePlayerCombatStats({ ...profile, avatar: draft }),
+    [profile, draft]
+  );
 
   const computedDraftWeightKg =
     unitSystem === 'metric' ? weightInput : Number((weightInput / 2.20462).toFixed(1));
@@ -241,6 +249,37 @@ export const AvatarGearView: React.FC<Props> = ({
           size="lg"
         />
 
+        <div className="w-full pt-3 border-t border-slate-800 space-y-2 text-left">
+          <div className="flex items-center justify-between text-[11px] font-mono">
+            <span className="text-slate-400">Live Attributes</span>
+            <span className="text-sky-300">Base + Gear</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
+            {STAT_ORDER.map((statKey) => {
+              const total = previewStats.effectiveStats[statKey];
+              const bonus = previewStats.gearStatBonuses[statKey];
+              return (
+                <div
+                  key={statKey}
+                  className="rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-1.5 flex items-center justify-between"
+                >
+                  <span className={`font-semibold ${STAT_LABELS[statKey].colorClass}`}>
+                    {STAT_LABELS[statKey].abbr}
+                  </span>
+                  <span className="text-white font-bold">
+                    {total}
+                    {bonus > 0 && (
+                      <span className="text-sky-400 text-[10px] font-normal ml-1">
+                        (+{bonus})
+                      </span>
+                    )}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="w-full pt-3 border-t border-slate-800 space-y-2">
           <button
             type="button"
@@ -356,20 +395,14 @@ export const AvatarGearView: React.FC<Props> = ({
                         {' · '}
                         <span className="capitalize">{item.rarity}</span>
                       </p>
-                      {item.combatBonus && Object.keys(item.combatBonus).length > 0 && (
-                        <p className="text-[11px] font-mono text-sky-300/90">
-                          {[
-                            item.combatBonus.attack ? `+${item.combatBonus.attack} ATK` : null,
-                            item.combatBonus.defense ? `+${item.combatBonus.defense} DEF` : null,
-                            item.combatBonus.maxHp ? `+${item.combatBonus.maxHp} HP` : null,
-                            item.combatBonus.maxStamina ? `+${item.combatBonus.maxStamina} STA` : null,
-                            item.combatBonus.critChance
-                              ? `+${Math.round(item.combatBonus.critChance * 100)}% Crit`
-                              : null,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </p>
+                      {item.statBonus && STAT_ORDER.some((k) => (item.statBonus?.[k] ?? 0) > 0) && (
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5 text-[11px] font-mono tabular-nums">
+                          {STAT_ORDER.filter((k) => (item.statBonus?.[k] ?? 0) > 0).map((k) => (
+                            <span key={k} className={`font-semibold ${STAT_LABELS[k].colorClass}`}>
+                              +{item.statBonus?.[k]} {STAT_LABELS[k].abbr}
+                            </span>
+                          ))}
+                        </div>
                       )}
                     </div>
 
@@ -536,7 +569,7 @@ export const AvatarGearView: React.FC<Props> = ({
                     unitSystem === 'imperial' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-400'
                   }`}
                 >
-                  Imperial (lbs / ft)
+                  Imperial (lbs / ft / mi)
                 </button>
                 <button
                   type="button"
@@ -545,7 +578,7 @@ export const AvatarGearView: React.FC<Props> = ({
                     unitSystem === 'metric' ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-400'
                   }`}
                 >
-                  Metric (kg / cm)
+                  Metric (kg / cm / km)
                 </button>
               </div>
             </div>

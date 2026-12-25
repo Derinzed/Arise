@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   BookOpen,
@@ -34,10 +34,14 @@ import { auth } from './firebase/config';
 import {
   completeMonthlyPlan,
   createMonthlyPlanDoc,
+  ensureSavedDungeonGate,
   getMonthlyPlan,
+  listSavedDungeonGates,
+  recordSavedGateClear,
   updateHunterProfileFields,
   updateMonthlyPlanDays,
   updateMonthlyPlanSchedule,
+  updateSavedGateActiveRun,
 } from './firebase/hunterRepository';
 import { addDaysToDateKey, getTodayDateKey } from './lib/dateUtils';
 import {
@@ -62,7 +66,7 @@ import {
   failSpecialQuestWithoutPenalty,
   rollSpecialQuest,
 } from './lib/specialQuestEngine';
-import { getNormalizedDungeonProgress } from './lib/dungeonEngine';
+import { getGateDocId, getNormalizedDungeonProgress } from './lib/dungeonEngine';
 import {
   generateMonthlyPlan,
   modifyDayQuestExercises,
@@ -79,6 +83,8 @@ import type {
   Gender,
   HunterProfile,
   MonthlyPlan,
+  SavedDungeonGate,
+  SavedGateActiveRun,
   UnitSystem,
   WeeklyFeedbackOption,
 } from './types/arise';
@@ -92,10 +98,16 @@ function AriseAppShell() {
 
   const [profile, setProfile] = useState<HunterProfile | null>(null);
   const [plan, setPlan] = useState<MonthlyPlan | null>(null);
+  const [savedGates, setSavedGates] = useState<Record<number, SavedDungeonGate>>({});
   const [loadingData, setLoadingData] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [busy, setBusy] = useState(false);
+
+  const profileRef = useRef<HunterProfile | null>(null);
+  const savedGatesRef = useRef<Record<number, SavedDungeonGate>>({});
+  profileRef.current = profile;
+  savedGatesRef.current = savedGates;
 
   const [activeView, setActiveView] = useState<ActiveView>('quests');
   const [selectedExercise, setSelectedExercise] = useState<ExerciseDefinition | null>(null);
@@ -148,6 +160,7 @@ function AriseAppShell() {
       if (!user) {
         setProfile(null);
         setPlan(null);
+        setSavedGates({});
         setIsAdmin(false);
         setActiveView('quests');
         setShowQuestAlertModal(false);
@@ -178,7 +191,16 @@ function AriseAppShell() {
           loadedPlan = await getMonthlyPlan(firebaseUser.uid, loadedProfile.activePlanId);
         }
 
+        let loadedGatesMap: Record<number, SavedDungeonGate> = {};
+        try {
+          const gatesList = await listSavedDungeonGates(firebaseUser.uid);
+          loadedGatesMap = Object.fromEntries(gatesList.map((g) => [g.depth, g]));
+        } catch (gateErr) {
+          console.warn('Could not load saved dungeon gates:', gateErr);
+        }
+
         if (cancelled) return;
+        setSavedGates(loadedGatesMap);
 
         // Evaluate any missed scheduled training days since last login
         if (loadedPlan && loadedProfile.onboardingComplete) {
@@ -250,6 +272,7 @@ function AriseAppShell() {
       uid: profile.uid,
       username: profile.username,
       day: todayQuestDay,
+      unitSystem: profile.unitSystem,
     });
   }, [profile, plan, todayQuestDay, todayDateKey, monthExpired]);
 
@@ -272,6 +295,7 @@ function AriseAppShell() {
           uid: profile.uid,
           username: profile.username,
           day: todayQuestDay,
+          unitSystem: profile.unitSystem,
           force: true,
         });
       }
@@ -302,6 +326,7 @@ function AriseAppShell() {
         uid: profile.uid,
         username: profile.username,
         day: todayQuestDay,
+        unitSystem: profile.unitSystem,
         force: true,
       });
     }
@@ -784,10 +809,11 @@ function AriseAppShell() {
 
   const handleSaveDungeonProgress = useCallback(
     async (nextDungeon: DungeonProgress, toastMessage?: string) => {
-      if (!profile) return;
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
       setBusy(true);
       try {
-        await updateHunterProfileFields(profile.uid, { dungeon: nextDungeon });
+        await updateHunterProfileFields(currentProfile.uid, { dungeon: nextDungeon });
         setProfile((prev) => (prev ? { ...prev, dungeon: nextDungeon } : prev));
         if (toastMessage) {
           showToast(toastMessage);
@@ -796,7 +822,111 @@ function AriseAppShell() {
         setBusy(false);
       }
     },
-    [profile, showToast]
+    [showToast]
+  );
+
+  const handleEnsureSavedGate = useCallback(
+    async (
+      initialGate: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>
+    ): Promise<SavedDungeonGate> => {
+      const saved = await ensureSavedDungeonGate(initialGate);
+      setSavedGates((prev) => ({ ...prev, [saved.depth]: saved }));
+      return saved;
+    },
+    []
+  );
+
+  const handleSaveGateActiveRun = useCallback(
+    async (depth: number, activeRun: SavedGateActiveRun | null, lastEnteredAtIso?: string) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+      const gateId = getGateDocId(depth);
+      await updateSavedGateActiveRun(currentProfile.uid, gateId, activeRun, lastEnteredAtIso);
+      setSavedGates((prev) => {
+        const existing = prev[depth];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [depth]: {
+            ...existing,
+            activeRun,
+            lastEnteredAtIso: lastEnteredAtIso ?? existing.lastEnteredAtIso,
+          },
+        };
+      });
+    },
+    []
+  );
+
+  const handleCompleteGateRun = useCallback(
+    async (params: {
+      nextDungeon: DungeonProgress;
+      depth: number;
+      victory: boolean;
+      turnsElapsed: number;
+      fallbackGateRecord: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>;
+      toastMessage: string;
+    }) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+      setBusy(true);
+      try {
+        // 1) Persist hunter dungeon progress (gold, highestGateCleared, kills, runs, potions)
+        await updateHunterProfileFields(currentProfile.uid, { dungeon: params.nextDungeon });
+        setProfile((prev) => (prev ? { ...prev, dungeon: params.nextDungeon } : prev));
+
+        // 2) Persist per-user saved gate clear / clear activeRun snapshot
+        const gateId = getGateDocId(params.depth);
+        let existingGate = savedGatesRef.current[params.depth];
+        if (!existingGate) {
+          existingGate = await ensureSavedDungeonGate({
+            ...params.fallbackGateRecord,
+            activeRun: null,
+          });
+        }
+
+        if (params.victory) {
+          const nextClearCount = (existingGate.clearCount ?? 0) + 1;
+          const nextBestTurns =
+            existingGate.bestTurns > 0
+              ? Math.min(existingGate.bestTurns, Math.max(1, params.turnsElapsed))
+              : Math.max(1, params.turnsElapsed);
+          const clearedAtIso = new Date().toISOString();
+
+          await recordSavedGateClear(currentProfile.uid, gateId, {
+            clearCount: nextClearCount,
+            bestTurns: nextBestTurns,
+            lastClearedAtIso: clearedAtIso,
+          });
+
+          setSavedGates((prev) => ({
+            ...prev,
+            [params.depth]: {
+              ...existingGate,
+              cleared: true,
+              clearCount: nextClearCount,
+              bestTurns: nextBestTurns,
+              lastClearedAtIso: clearedAtIso,
+              activeRun: null,
+            },
+          }));
+        } else {
+          await updateSavedGateActiveRun(currentProfile.uid, gateId, null);
+          setSavedGates((prev) => ({
+            ...prev,
+            [params.depth]: {
+              ...existingGate,
+              activeRun: null,
+            },
+          }));
+        }
+
+        showToast(params.toastMessage);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [showToast]
   );
 
   const handleAdminGrantGold = async (amount: number) => {
@@ -945,20 +1075,28 @@ function AriseAppShell() {
         {activeView === 'dungeon' && (
           <DungeonView
             profile={profile}
+            savedGates={savedGates}
             busy={busy}
             onSaveDungeonProgress={handleSaveDungeonProgress}
+            onEnsureSavedGate={handleEnsureSavedGate}
+            onSaveGateActiveRun={handleSaveGateActiveRun}
+            onCompleteGateRun={handleCompleteGateRun}
             onOpenArmory={() => setActiveView('hunter')}
           />
         )}
 
         {activeView === 'library' && (
-          <ExerciseLibraryView onSelectExercise={(ex) => setSelectedExercise(ex)} />
+          <ExerciseLibraryView
+            unitSystem={profile.unitSystem}
+            onSelectExercise={(ex) => setSelectedExercise(ex)}
+          />
         )}
 
         {activeView === 'schedule' && (
           <ScheduleView
             plan={plan}
             todayDateKey={todayDateKey}
+            unitSystem={profile.unitSystem}
             onOpenNextMonthModal={() => setShowNextMonthModal(true)}
           />
         )}
@@ -1053,7 +1191,11 @@ function AriseAppShell() {
         />
       )}
 
-      <ExerciseVideoModal exercise={selectedExercise} onClose={() => setSelectedExercise(null)} />
+      <ExerciseVideoModal
+        exercise={selectedExercise}
+        unitSystem={profile.unitSystem}
+        onClose={() => setSelectedExercise(null)}
+      />
 
       {showNextMonthModal && (
         <NextMonthModal

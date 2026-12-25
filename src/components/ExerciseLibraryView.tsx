@@ -1,13 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { Play, Search } from 'lucide-react';
 import { EXERCISE_LIBRARY } from '../data/exercises';
-import type { ExerciseCategory, ExerciseDefinition } from '../types/arise';
+import { getExerciseUnitLabel, toDisplayTarget } from '../lib/unitUtils';
+import type { ExerciseCategory, ExerciseDefinition, UnitSystem } from '../types/arise';
 
 interface Props {
+  unitSystem: UnitSystem;
   onSelectExercise: (exercise: ExerciseDefinition) => void;
 }
 
-export const ExerciseLibraryView: React.FC<Props> = ({ onSelectExercise }) => {
+export const ExerciseLibraryView: React.FC<Props> = ({ unitSystem, onSelectExercise }) => {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<ExerciseCategory | 'all'>('all');
   const [maxDifficulty, setMaxDifficulty] = useState<number>(5);
@@ -151,7 +153,8 @@ export const ExerciseLibraryView: React.FC<Props> = ({ onSelectExercise }) => {
 
               <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-800/80">
                 <span className="font-mono text-xs tabular-nums text-slate-400">
-                  Base {ex.baseTarget} {ex.unitLabel}
+                  Base {toDisplayTarget(ex.baseTarget, ex.metricType, unitSystem)}{' '}
+                  {getExerciseUnitLabel(ex, unitSystem)}
                 </span>
                 <button
                   type="button"

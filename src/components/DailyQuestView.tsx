@@ -19,11 +19,20 @@ import { GEAR_BY_ID } from '../data/config/gear';
 import { getRankForLevel, xpRequiredForLevel } from '../data/config/progression';
 import { EXERCISE_BY_ID } from '../data/exercises';
 import { formatReadableDate } from '../lib/dateUtils';
+import {
+  applyDisplayProgressDelta,
+  getExerciseInputStep,
+  getExerciseStepSize,
+  getExerciseUnitLabel,
+  toDisplayCompleted,
+  toDisplayTarget,
+} from '../lib/unitUtils';
 import { getPhysiquePrescription } from '../lib/workoutGenerator';
 import type {
   DailyQuestDay,
   DailyQuestExercise,
   ExerciseDefinition,
+  ExerciseMetricType,
   HunterProfile,
   MonthlyPlan,
 } from '../types/arise';
@@ -66,17 +75,21 @@ export const DailyQuestView: React.FC<Props> = ({
     dayDate: string,
     exerciseId: string,
     currentCompleted: number,
-    target: number
+    target: number,
+    metricType: ExerciseMetricType
   ) => {
     const raw = customLogInputs[exerciseId];
     const delta = Number(raw);
     if (!Number.isFinite(delta) || delta <= 0) return;
     setCustomLogInputs((prev) => ({ ...prev, [exerciseId]: '' }));
-    await onUpdateExerciseProgress(
-      dayDate,
-      exerciseId,
-      Math.min(target, Number((currentCompleted + delta).toFixed(1)))
+    const nextCompleted = applyDisplayProgressDelta(
+      currentCompleted,
+      target,
+      delta,
+      metricType,
+      profile.unitSystem
     );
+    await onUpdateExerciseProgress(dayDate, exerciseId, nextCompleted);
   };
 
   const rank = getRankForLevel(profile.level);
@@ -195,7 +208,13 @@ export const DailyQuestView: React.FC<Props> = ({
               <span>
                 Objective: {specialQuestExercise?.name ?? activeSpecialQuest.exerciseId}{' '}
                 <strong className="text-white tabular-nums">
-                  {activeSpecialQuest.targetValue} {specialQuestExercise?.unitLabel ?? 'reps'}
+                  {specialQuestExercise
+                    ? `${toDisplayTarget(
+                        activeSpecialQuest.targetValue,
+                        specialQuestExercise.metricType,
+                        profile.unitSystem
+                      )} ${getExerciseUnitLabel(specialQuestExercise, profile.unitSystem)}`
+                    : `${activeSpecialQuest.targetValue} reps`}
                 </strong>
               </span>
               <span aria-hidden="true">·</span>
@@ -327,8 +346,20 @@ export const DailyQuestView: React.FC<Props> = ({
                 const def = EXERCISE_BY_ID[item.exerciseId];
                 if (!def) return null;
                 const pct = Math.min(100, Math.round((item.completed / item.target) * 100));
-                const incrementStep =
-                  def.metricType === 'km' ? 0.5 : def.metricType === 'seconds' ? 15 : 5;
+                const unitLabel = getExerciseUnitLabel(def, profile.unitSystem);
+                const displayTarget = toDisplayTarget(
+                  item.target,
+                  def.metricType,
+                  profile.unitSystem
+                );
+                const displayCompleted = toDisplayCompleted(
+                  item.completed,
+                  item.target,
+                  def.metricType,
+                  profile.unitSystem
+                );
+                const incrementStep = getExerciseStepSize(def.metricType, profile.unitSystem);
+                const inputStep = getExerciseInputStep(def.metricType);
 
                 return (
                   <div
@@ -358,7 +389,7 @@ export const DailyQuestView: React.FC<Props> = ({
 
                       <div className="flex items-center flex-wrap gap-2 shrink-0">
                         <span className="font-mono text-sm font-semibold tabular-nums text-sky-200 mr-1">
-                          {item.completed} / {item.target} {def.unitLabel}
+                          {displayCompleted} / {displayTarget} {unitLabel}
                         </span>
                         <button
                           type="button"
@@ -373,12 +404,18 @@ export const DailyQuestView: React.FC<Props> = ({
                             <button
                               type="button"
                               disabled={busy || item.completed <= 0}
-                              aria-label={`Subtract ${incrementStep} ${def.unitLabel} from ${def.name}`}
+                              aria-label={`Subtract ${incrementStep} ${unitLabel} from ${def.name}`}
                               onClick={() =>
                                 void onUpdateExerciseProgress(
                                   todayDay.date,
                                   item.exerciseId,
-                                  Math.max(0, Number((item.completed - incrementStep).toFixed(1)))
+                                  applyDisplayProgressDelta(
+                                    item.completed,
+                                    item.target,
+                                    -incrementStep,
+                                    def.metricType,
+                                    profile.unitSystem
+                                  )
                                 )
                               }
                               className="min-h-[40px] min-w-[40px] rounded-lg border border-slate-700 hover:border-slate-500 disabled:opacity-35 text-slate-300 flex items-center justify-center"
@@ -392,7 +429,13 @@ export const DailyQuestView: React.FC<Props> = ({
                                 void onUpdateExerciseProgress(
                                   todayDay.date,
                                   item.exerciseId,
-                                  Math.min(item.target, Number((item.completed + incrementStep).toFixed(1)))
+                                  applyDisplayProgressDelta(
+                                    item.completed,
+                                    item.target,
+                                    incrementStep,
+                                    def.metricType,
+                                    profile.unitSystem
+                                  )
                                 )
                               }
                               className="min-h-[40px] px-3 py-1.5 rounded-lg border border-sky-400/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200 font-mono text-xs font-semibold tabular-nums inline-flex items-center gap-1"
@@ -427,9 +470,9 @@ export const DailyQuestView: React.FC<Props> = ({
                             type="number"
                             inputMode="decimal"
                             min={0}
-                            step={def.metricType === 'km' ? 0.1 : 1}
-                            placeholder={`Add ${def.unitLabel}`}
-                            aria-label={`Add custom ${def.unitLabel} for ${def.name}`}
+                            step={inputStep}
+                            placeholder={`Add ${unitLabel}`}
+                            aria-label={`Add custom ${unitLabel} for ${def.name}`}
                             value={customLogInputs[item.exerciseId] ?? ''}
                             onChange={(e) =>
                               setCustomLogInputs((prev) => ({
@@ -444,7 +487,8 @@ export const DailyQuestView: React.FC<Props> = ({
                                   todayDay.date,
                                   item.exerciseId,
                                   item.completed,
-                                  item.target
+                                  item.target,
+                                  def.metricType
                                 );
                               }
                             }}
@@ -462,7 +506,8 @@ export const DailyQuestView: React.FC<Props> = ({
                                 todayDay.date,
                                 item.exerciseId,
                                 item.completed,
-                                item.target
+                                item.target,
+                                def.metricType
                               )
                             }
                             className="min-h-[38px] px-3 rounded-lg border border-slate-700 hover:border-sky-400/50 disabled:opacity-40 text-slate-200 text-xs font-semibold transition-colors"

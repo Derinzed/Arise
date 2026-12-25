@@ -4,21 +4,25 @@ import {
   attemptExplorationChallenge,
   canLeaveCurrentTile,
   computePlayerCombatStats,
+  createSavedGateRecord,
   equipDungeonAbility,
   estimateExplorationChance,
   executeCombatAbilityTurn,
+  executeCombatCatchBreath,
+  extractSavedGateActiveRun,
   generateDungeonRun,
   getCurrentTile,
   getNormalizedDungeonProgress,
   moveToAdjacentTile,
   purchaseDungeonShopItem,
+  restInDungeonChamber,
   startTileCombat,
   useDungeonPotion,
 } from '../lib/dungeonEngine';
 import { createInitialHunterProfile } from '../lib/profileMigration';
 import { applyXpAndProgression } from '../lib/progressionEngine';
 
-function createSeededRng(seed: number): () => number {
+function createTestRng(seed: number): () => number {
   let s = seed % 2147483647;
   if (s <= 0) s += 2147483646;
   return () => {
@@ -28,15 +32,23 @@ function createSeededRng(seed: number): () => number {
 }
 
 describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
-  it('generates procedural connected tile dungeons with 1-4 challenges per tile and 4+4 equipped abilities', () => {
+  it('generates procedural connected tile dungeons with 1-4 challenges per tile, 4+4 equipped abilities, and 4 attribute stamina pools', () => {
     const profile = createInitialHunterProfile('hunter_01', 'sung_jinwoo');
-    const runA = generateDungeonRun(profile, 1, createSeededRng(101));
-    const runB = generateDungeonRun(profile, 1, createSeededRng(202));
+    const runA = generateDungeonRun(profile, 1, { seed: 10101 });
+    const runB = generateDungeonRun(profile, 1, { seed: 20202 });
 
     expect(runA.depth).toBe(1);
+    expect(runA.seed).toBe(10101);
     expect(runA.gateRank).toBe('E');
     expect(runA.equippedExplorationAbilities).toHaveLength(4);
     expect(runA.equippedCombatAbilities).toHaveLength(4);
+
+    // 4 independent attribute stamina bars
+    expect(runA.playerMaxStamina.str).toBeGreaterThan(25);
+    expect(runA.playerMaxStamina.agi).toBeGreaterThan(25);
+    expect(runA.playerMaxStamina.vit).toBeGreaterThan(25);
+    expect(runA.playerMaxStamina.end).toBeGreaterThan(25);
+    expect(runA.playerStamina).toEqual(runA.playerMaxStamina);
 
     // Every generated tile has 1 to 4 challenges and Boss tile has the Gate Boss
     const tiles = runA.grid.flat().filter((t): t is NonNullable<typeof t> => t !== null);
@@ -56,12 +68,104 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     expect(layoutA).not.toBe(layoutB);
   });
 
+  it('reconstructs identical saved gate layouts from a persisted seed and restores mid-run snapshots accurately', () => {
+    const profile = createInitialHunterProfile('hunter_seed', 'gate_archivist');
+    const firstEnter = generateDungeonRun(profile, 2, { seed: 987654 });
+    const reEnter = generateDungeonRun(profile, 2, { seed: 987654 });
+
+    // Re-entering an old gate with its saved seed reproduces the exact same tiles & challenges
+    expect(reEnter.bossPos).toEqual(firstEnter.bossPos);
+    const sig1 = JSON.stringify(
+      firstEnter.grid.map((r) =>
+        r.map((c) => (c ? { name: c.name, kind: c.kind, ch: c.challenges.map((x) => x.title) } : null))
+      )
+    );
+    const sig2 = JSON.stringify(
+      reEnter.grid.map((r) =>
+        r.map((c) => (c ? { name: c.name, kind: c.kind, ch: c.challenges.map((x) => x.title) } : null))
+      )
+    );
+    expect(sig2).toBe(sig1);
+
+    // Clear a challenge on Entrance, snapshot activeRun, and verify resume restores exact state
+    const startTile = getCurrentTile(firstEnter)!;
+    const ch = startTile.challenges[0];
+    const matchingAb = firstEnter.equippedExplorationAbilities.find((a) => a.stat === ch.focusStat)!;
+    const afterStep = attemptExplorationChallenge(firstEnter, ch.id, matchingAb.id, () => 0.05).state;
+
+    const gateRecord = createSavedGateRecord(profile.uid, afterStep, true);
+    expect(gateRecord.id).toBe('gate_2');
+    expect(gateRecord.seed).toBe(987654);
+    expect(gateRecord.activeRun).not.toBeNull();
+
+    const snapshot = extractSavedGateActiveRun(afterStep);
+    const resumed = generateDungeonRun(profile, 2, {
+      seed: gateRecord.seed,
+      savedRun: snapshot,
+    });
+
+    expect(resumed.challengesCleared).toBe(1);
+    expect(resumed.goldCollected).toBe(afterStep.goldCollected);
+    expect(resumed.playerStamina).toEqual(afterStep.playerStamina);
+    expect(getCurrentTile(resumed)!.challenges[0].cleared).toBe(true);
+    expect(canLeaveCurrentTile(resumed)).toBe(true);
+  });
+
+  it('requires attribute stamina for every exploration attempt, consumes it even on failure, and reflects Fresh/Fatigued momentum', () => {
+    const profile = createInitialHunterProfile('hunter_stam', 'tactical_hunter');
+    const run = generateDungeonRun(profile, 1, { seed: 4242 });
+    const startTile = getCurrentTile(run)!;
+    const expCh = startTile.challenges.find((c) => c.type === 'exploration')!;
+    const strAb = run.equippedExplorationAbilities.find((a) => a.stat === 'str')!;
+    const agiAb = run.equippedExplorationAbilities.find((a) => a.stat === 'agi')!;
+
+    expect(strAb.staminaCost).toBeGreaterThan(0);
+
+    // Fresh STR (>=60%) has meaningfully higher chance than Fatigued STR (<25%)
+    const freshChance = estimateExplorationChance(run, expCh, strAb);
+    const fatiguedRun = {
+      ...run,
+      playerStamina: { ...run.playerStamina, str: Math.floor(run.playerMaxStamina.str * 0.15) },
+    };
+    const fatiguedChance = estimateExplorationChance(fatiguedRun, expCh, strAb);
+    expect(freshChance).toBeGreaterThan(fatiguedChance + 0.1);
+
+    // Force a FAILED exploration attempt (roll = 0.99): MUST still deduct STR stamina ONLY (not AGI)
+    const beforeStr = run.playerStamina.str;
+    const beforeAgi = run.playerStamina.agi;
+    const afterFail = attemptExplorationChallenge(run, expCh.id, strAb.id, () => 0.99).state;
+
+    expect(afterFail.challengesCleared).toBe(0);
+    expect(afterFail.playerStamina.str).toBe(beforeStr - strAb.staminaCost);
+    expect(afterFail.playerStamina.agi).toBe(beforeAgi);
+    expect(afterFail.playerHp).toBeLessThan(run.playerHp);
+
+    // When STR stamina drops below cost, STR exploration is blocked (prevents spam clicking),
+    // while AGI ability remains usable from its own independent AGI stamina bar!
+    const depletedStrRun = {
+      ...afterFail,
+      playerStamina: { ...afterFail.playerStamina, str: 2 },
+    };
+    const blocked = attemptExplorationChallenge(depletedStrRun, expCh.id, strAb.id, () => 0.01).state;
+    expect(blocked.turnsElapsed).toBe(depletedStrRun.turnsElapsed);
+    expect(blocked.playerStamina.str).toBe(2);
+
+    const agiClear = attemptExplorationChallenge(depletedStrRun, expCh.id, agiAb.id, () => 0.01).state;
+    expect(agiClear.challengesCleared).toBe(1);
+    expect(agiClear.playerStamina.agi).toBe(beforeAgi - agiAb.staminaCost);
+
+    // Rest in Chamber recovers all 4 bars at a Gate Miasma HP cost
+    const afterRest = restInDungeonChamber(agiClear).state;
+    expect(afterRest.playerStamina.str).toBeGreaterThan(agiClear.playerStamina.str);
+    expect(afterRest.playerStamina.agi).toBeGreaterThan(agiClear.playerStamina.agi);
+    expect(afterRest.playerHp).toBeLessThan(agiClear.playerHp);
+  });
+
   it('locks tile exit until at least 1 challenge on the current tile is cleared', () => {
     const profile = createInitialHunterProfile('hunter_02', 'tile_explorer');
-    const run = generateDungeonRun(profile, 1, createSeededRng(42));
+    const run = generateDungeonRun(profile, 1, createTestRng(42));
     const startTile = getCurrentTile(run)!;
 
-    // Find an adjacent connected tile
     const adj = [
       { x: run.playerPos.x + 1, y: run.playerPos.y },
       { x: run.playerPos.x - 1, y: run.playerPos.y },
@@ -69,12 +173,10 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
       { x: run.playerPos.x, y: run.playerPos.y - 1 },
     ].find((pt) => run.grid[pt.y]?.[pt.x] !== null)!;
 
-    // Before clearing a challenge, player cannot leave the tile
     expect(canLeaveCurrentTile(run)).toBe(false);
     const blockedMove = moveToAdjacentTile(run, adj.x, adj.y).state;
     expect(blockedMove.playerPos).toEqual(run.playerPos);
 
-    // Clear 1 exploration challenge using matching stat Exploration ability (deterministic roll=0.05)
     const expCh = startTile.challenges.find((c) => c.type === 'exploration')!;
     const matchingAb = run.equippedExplorationAbilities.find((a) => a.stat === expCh.focusStat)!;
     const afterClear = attemptExplorationChallenge(run, expCh.id, matchingAb.id, () => 0.05).state;
@@ -83,24 +185,20 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     expect(afterClear.goldCollected).toBeGreaterThan(0);
     expect(canLeaveCurrentTile(afterClear)).toBe(true);
 
-    // Now player can move to the adjacent tile
     const moved = moveToAdjacentTile(afterClear, adj.x, adj.y).state;
     expect(moved.playerPos).toEqual(adj);
   });
 
-  it('scales in-game STR/AGI/VIT/END directly from exercises AND equipped Quest + Store gear', () => {
+  it('scales in-game STR/AGI/VIT/END & per-stat stamina pools directly from exercises AND equipped Quest + Store gear', () => {
     let profile = createInitialHunterProfile('hunter_03', 'stat_master');
     const baseStats = computePlayerCombatStats(profile);
 
-    // Complete 7 workouts and level up via real exercise XP
     profile = { ...profile, workoutsCompleted: 7 };
     const progressed = applyXpAndProgression(profile, 3500, '2026-12-24').profile;
 
-    // Special quest weapons & armor unlocked via workouts
     expect(progressed.unlockedGearIds).toContain('weapon_quest_frostbite');
     expect(progressed.unlockedGearIds).toContain('armor_quest_gatebreaker');
 
-    // Equip quest gear + Store accessory that adds +VIT
     const equipped = {
       ...progressed,
       avatar: {
@@ -119,13 +217,11 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     expect(boosted.gearStatBonuses.str).toBeGreaterThanOrEqual(3);
     expect(boosted.gearStatBonuses.vit).toBeGreaterThanOrEqual(6);
     expect(boosted.effectiveStats.str).toBeGreaterThan(baseStats.effectiveStats.str);
-    expect(boosted.effectiveStats.agi).toBeGreaterThan(baseStats.effectiveStats.agi);
-    expect(boosted.effectiveStats.vit).toBeGreaterThan(baseStats.effectiveStats.vit);
-    expect(boosted.effectiveStats.end).toBeGreaterThan(baseStats.effectiveStats.end);
+    expect(boosted.maxStamina.str).toBeGreaterThan(baseStats.maxStamina.str);
+    expect(boosted.maxStamina.vit).toBeGreaterThan(baseStats.maxStamina.vit);
 
-    // Higher effective stats directly increase Exploration challenge success probability
-    const runLow = generateDungeonRun(createInitialHunterProfile('low', 'low_user'), 3, createSeededRng(7));
-    const runHigh = generateDungeonRun(equipped, 3, createSeededRng(7));
+    const runLow = generateDungeonRun(createInitialHunterProfile('low', 'low_user'), 3, { seed: 777 });
+    const runHigh = generateDungeonRun(equipped, 3, { seed: 777 });
     const chLow = getCurrentTile(runLow)!.challenges[0];
     const chHigh = getCurrentTile(runHigh)!.challenges[0];
     const abLow = runLow.equippedExplorationAbilities.find((a) => a.stat === chLow.focusStat)!;
@@ -135,17 +231,96 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     );
   });
 
+  it('aligns every Quest and Store gear bonus 1:1 with STR/AGI/VIT/END with zero hidden combat modifiers', () => {
+    const baseProfile = createInitialHunterProfile('hunter_1to1', 'exact_builder');
+    const equippedProfile = {
+      ...baseProfile,
+      level: 5,
+      stats: { str: 14, agi: 12, vit: 15, end: 11 },
+      unlockedGearIds: [
+        ...baseProfile.unlockedGearIds,
+        'weapon_quest_frostbite',
+        'armor_quest_gatebreaker',
+        'cloak_cobalt_mantle',
+        'title_wolf_slayer',
+      ],
+      avatar: {
+        ...baseProfile.avatar,
+        // weapon_quest_frostbite: { str: 5, agi: 3 }
+        weaponId: 'weapon_quest_frostbite',
+        // armor_quest_gatebreaker: { vit: 8, end: 5 }
+        armorId: 'armor_quest_gatebreaker',
+        // cloak_cobalt_mantle: { agi: 3, end: 3 }
+        cloakId: 'cloak_cobalt_mantle',
+        // title_wolf_slayer: { vit: 3, end: 3 }
+        title: 'Iron Will',
+      },
+      dungeon: {
+        ...getNormalizedDungeonProgress(baseProfile),
+        // shop_endurance_charm: { agi: 2, end: 3 }
+        ownedShopItemIds: ['shop_endurance_charm', 'shop_iron_dagger'],
+        equippedAccessoryId: 'shop_endurance_charm',
+        // shop_iron_dagger ({ str: 2, agi: 1 } = 3) is weaker than weapon_quest_frostbite (8)
+        equippedShopWeaponId: 'shop_iron_dagger',
+      },
+    };
+
+    const computed = computePlayerCombatStats(equippedProfile);
+
+    // Exact 1:1 gearStatBonuses across active weapon + armor + cloak + title + accessory
+    expect(computed.activeWeaponName).toBe("Striker's Frostbite Blade");
+    expect(computed.gearStatBonuses).toEqual({
+      str: 5,
+      agi: 3 + 3 + 2,
+      vit: 8 + 3,
+      end: 5 + 3 + 3 + 3,
+    });
+
+    // Exact 1:1 effectiveStats = baseStats + gearStatBonuses
+    expect(computed.effectiveStats).toEqual({
+      str: 14 + 5,
+      agi: 12 + 8,
+      vit: 15 + 11,
+      end: 11 + 14,
+    });
+
+    // Derived combat & stamina formulas must derive strictly from effectiveStats + level
+    const eff = computed.effectiveStats;
+    expect(computed.maxHp).toBe(50 + 5 * 12 + eff.vit * 6);
+    expect(computed.attack).toBe(4 + 5 * 2 + eff.str * 2);
+    expect(computed.defense).toBe(5 + Math.floor(eff.vit * 0.85));
+    expect(computed.critChance).toBeCloseTo(0.04 + eff.agi * 0.008, 6);
+    expect(computed.dodgeChance).toBeCloseTo(0.01 + eff.agi * 0.0055, 6);
+    expect(computed.maxStamina).toEqual({
+      str: 18 + 5 * 2 + Math.round(eff.str * 1.6) + Math.round(eff.end * 0.8),
+      agi: 18 + 5 * 2 + Math.round(eff.agi * 1.6) + Math.round(eff.end * 0.8),
+      vit: 18 + 5 * 2 + Math.round(eff.vit * 1.6) + Math.round(eff.end * 0.8),
+      end: 18 + 5 * 2 + Math.round(eff.end * 1.6) + Math.round(eff.end * 0.8),
+    });
+
+    // Store weapon auto-equips over weaker starter quest weapon ({ str: 1 } < { str: 4, agi: 2 })
+    const shopWeaponProfile = {
+      ...baseProfile,
+      dungeon: {
+        ...getNormalizedDungeonProgress(baseProfile),
+        ownedShopItemIds: ['shop_steel_blade'],
+        equippedShopWeaponId: 'shop_steel_blade',
+      },
+    };
+    const shopStats = computePlayerCombatStats(shopWeaponProfile);
+    expect(shopStats.activeWeaponName).toBe('Guild Steel Shortsword');
+    expect(shopStats.gearStatBonuses).toEqual({ str: 4, agi: 2, vit: 1, end: 0 });
+  });
+
   it('unlocks new Exploration & Combat abilities as level increases while enforcing 4+4 (8) equipped cap', () => {
     const profile = createInitialHunterProfile('hunter_04', 'skill_collector');
     const prog = getNormalizedDungeonProgress(profile);
 
-    // Level 1 cannot equip Level 4 Titan Pry or Level 3 Mutilate
     const lockedExp = equipDungeonAbility(prog, 1, 'exp_str_2');
     expect('error' in lockedExp).toBe(true);
     const lockedCmb = equipDungeonAbility(prog, 1, 'cmb_str_2');
     expect('error' in lockedCmb).toBe(true);
 
-    // Level 5 unlocks Titan Pry (Lv.4 Exploration STR) and Mutilate (Lv.3 Combat STR)
     const eqExp = equipDungeonAbility(prog, 5, 'exp_str_2');
     expect('next' in eqExp).toBe(true);
     if ('next' in eqExp) {
@@ -163,12 +338,11 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     }
   });
 
-  it('runs turn-based in-tile combat using the 4 stat-linked Combat abilities, awards Gold only, and scales deeper Gates steeply', () => {
+  it('runs turn-based combat with 4 attribute stamina bars, Catch Breath, END rally, Stamina Potion refill, Gold-only rewards, and steep Gate scaling', () => {
     const profile = createInitialHunterProfile('hunter_05', 'gate_slayer');
-    const gate1 = generateDungeonRun(profile, 1, createSeededRng(15));
-    const gate6 = generateDungeonRun(profile, 6, createSeededRng(15));
+    const gate1 = generateDungeonRun(profile, 1, { seed: 1515 });
+    const gate6 = generateDungeonRun(profile, 6, { seed: 1515 });
 
-    // Verify silent exponential scaling at deeper Gates
     const boss1 = gate1.grid[gate1.bossPos.y][gate1.bossPos.x]!.challenges.find(
       (c) => c.monster?.isBoss
     )!.monster!;
@@ -178,33 +352,58 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     expect(boss6.maxHp).toBeGreaterThan(boss1.maxHp * 3);
     expect(boss6.attack).toBeGreaterThan(boss1.attack * 3);
 
-    // Move player directly to Boss tile for deterministic turn-based combat verification
     const bossRun = {
       ...gate1,
       playerPos: gate1.bossPos,
       playerHp: 60,
-      playerStamina: 30,
+      playerStamina: { str: 10, agi: 12, vit: 15, end: 20 },
     };
     const bossTile = getCurrentTile(bossRun)!;
     const bossChallenge = bossTile.challenges.find((c) => c.monster?.isBoss)!;
 
-    // Potions heal HP & Stamina
+    // Potions heal HP & refill all 4 Attribute Stamina bars
     const healed = useDungeonPotion(bossRun, 'health').state;
     expect(healed.playerHp).toBeGreaterThan(60);
     const energized = useDungeonPotion(healed, 'stamina').state;
-    expect(energized.playerStamina).toBeGreaterThan(30);
+    expect(energized.playerStamina.str).toBeGreaterThan(10);
+    expect(energized.playerStamina.agi).toBeGreaterThan(12);
+    expect(energized.playerStamina.vit).toBeGreaterThan(15);
+    expect(energized.playerStamina.end).toBeGreaterThan(20);
 
-    // Start turn-based combat inside tile (locks tile exit during combat)
+    // Start turn-based combat inside tile
     let battle = startTileCombat(energized, bossChallenge.id).state;
     expect(battle.activeCombatChallengeId).toBe(bossChallenge.id);
     expect(canLeaveCurrentTile(battle)).toBe(false);
 
-    // Execute Combat abilities across turns until Boss falls (weaken boss HP slightly for clean victory check)
-    battle = {
+    // Catch Breath recovers depleted stamina across all 4 bars while bracing
+    const tiredBattle = {
       ...battle,
-      grid: battle.grid.map((row, ry) =>
+      playerStamina: { str: 4, agi: 4, vit: 4, end: 4 },
+    };
+    const afterBreath = executeCombatCatchBreath(tiredBattle, () => 0.99).state;
+    expect(afterBreath.playerStamina.str).toBeGreaterThan(4);
+    expect(afterBreath.playerStamina.agi).toBeGreaterThan(4);
+    expect(afterBreath.playerStamina.vit).toBeGreaterThan(4);
+    expect(afterBreath.playerStamina.end).toBeGreaterThan(4);
+
+    // END Combat ability spends END stamina and rallies STR/AGI/VIT stamina
+    const endAbility = battle.equippedCombatAbilities.find((a) => a.stat === 'end')!;
+    const afterEndStrike = executeCombatAbilityTurn(
+      { ...afterBreath, playerStamina: { str: 10, agi: 10, vit: 10, end: 30 } },
+      endAbility.id,
+      () => 0.99
+    ).state;
+    expect(afterEndStrike.playerStamina.end).toBe(30 - endAbility.staminaCost);
+    expect(afterEndStrike.playerStamina.str).toBeGreaterThan(10);
+    expect(afterEndStrike.playerStamina.agi).toBeGreaterThan(10);
+    expect(afterEndStrike.playerStamina.vit).toBeGreaterThan(10);
+
+    // Finish Boss with STR ability to verify victory & Gold-only outcome persistence
+    battle = {
+      ...afterEndStrike,
+      grid: afterEndStrike.grid.map((row, ry) =>
         row.map((cell, rx) =>
-          cell && rx === battle.bossPos.x && ry === battle.bossPos.y
+          cell && rx === afterEndStrike.bossPos.x && ry === afterEndStrike.bossPos.y
             ? {
                 ...cell,
                 challenges: cell.challenges.map((c) =>
@@ -219,18 +418,18 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     };
 
     const strAbility = battle.equippedCombatAbilities.find((a) => a.stat === 'str')!;
+    const preStr = battle.playerStamina.str;
     const afterVictory = executeCombatAbilityTurn(battle, strAbility.id, () => 0.1).state;
     expect(afterVictory.status).toBe('victory');
+    expect(afterVictory.playerStamina.str).toBe(preStr - strAbility.staminaCost);
     expect(afterVictory.activeCombatChallengeId).toBeNull();
     expect(afterVictory.monstersSlain).toBe(1);
     expect(afterVictory.goldCollected).toBeGreaterThan(bossChallenge.goldReward);
 
-    // Outcome persists Gold + highestGateCleared only (never XP/levels)
     const saved = applyDungeonRunOutcome(getNormalizedDungeonProgress(profile), afterVictory);
     expect(saved.highestGateCleared).toBe(1);
     expect(saved.gold).toBe(afterVictory.goldCollected);
 
-    // Store purchase still works cleanly
     const buyRing = purchaseDungeonShopItem({ ...saved, gold: 200 }, 'shop_vitality_ring');
     expect('next' in buyRing).toBe(true);
     if ('next' in buyRing) {

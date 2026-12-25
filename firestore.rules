@@ -109,6 +109,16 @@ service cloud.firestore {
         && stats.end is number && stats.end >= 1 && stats.end <= 9999;
     }
 
+    function isValidStaminaMap(stam) {
+      return stam is map
+        && stam.keys().hasAll(['str', 'agi', 'vit', 'end'])
+        && stam.keys().hasOnly(['str', 'agi', 'vit', 'end'])
+        && stam.str is number && stam.str >= 0 && stam.str <= 100000
+        && stam.agi is number && stam.agi >= 0 && stam.agi <= 100000
+        && stam.vit is number && stam.vit >= 0 && stam.vit <= 100000
+        && stam.end is number && stam.end >= 0 && stam.end <= 100000;
+    }
+
     function isValidAvatarMap(avatar) {
       return avatar is map
         && avatar.keys().hasOnly(['bodyType', 'hairStyle', 'hairColor', 'eyeGlow', 'auraColor', 'armorId', 'weaponId', 'cloakId', 'title'])
@@ -156,6 +166,65 @@ service cloud.firestore {
         && d.equippedAccessoryId is string && d.equippedAccessoryId.size() <= 64
         && (!('equippedExplorationAbilityIds' in d) || isValidStringArray(d.equippedExplorationAbilityIds, 4))
         && (!('equippedCombatAbilityIds' in d) || isValidStringArray(d.equippedCombatAbilityIds, 4));
+    }
+
+    function isValidSavedGateActiveRun(run) {
+      return run is map
+        && run.keys().hasAll([
+          'playerPos', 'playerHp', 'playerStamina',
+          'goldCollected', 'monstersSlain', 'challengesCleared', 'turnsElapsed',
+          'healthPotions', 'greaterHealthPotions', 'staminaPotions', 'tiles'
+        ])
+        && run.keys().hasOnly([
+          'playerPos', 'playerHp', 'playerStamina',
+          'goldCollected', 'monstersSlain', 'challengesCleared', 'turnsElapsed',
+          'healthPotions', 'greaterHealthPotions', 'staminaPotions', 'tiles'
+        ])
+        && run.playerPos is map
+        && run.playerPos.keys().hasAll(['x', 'y'])
+        && run.playerPos.keys().hasOnly(['x', 'y'])
+        && run.playerPos.x is number && run.playerPos.x >= 0 && run.playerPos.x <= 10
+        && run.playerPos.y is number && run.playerPos.y >= 0 && run.playerPos.y <= 10
+        && run.playerHp is number && run.playerHp >= 0 && run.playerHp <= 1000000
+        && isValidStaminaMap(run.playerStamina)
+        && run.goldCollected is number && run.goldCollected >= 0 && run.goldCollected <= 10000000
+        && run.monstersSlain is number && run.monstersSlain >= 0 && run.monstersSlain <= 10000
+        && run.challengesCleared is number && run.challengesCleared >= 0 && run.challengesCleared <= 10000
+        && run.turnsElapsed is number && run.turnsElapsed >= 0 && run.turnsElapsed <= 100000
+        && run.healthPotions is number && run.healthPotions >= 0 && run.healthPotions <= 999
+        && run.greaterHealthPotions is number && run.greaterHealthPotions >= 0 && run.greaterHealthPotions <= 999
+        && run.staminaPotions is number && run.staminaPotions >= 0 && run.staminaPotions <= 999
+        && run.tiles is list && run.tiles.size() >= 1 && run.tiles.size() <= 25
+        && run.tiles[0] is map;
+    }
+
+    function isValidSavedGate(data) {
+      return data.keys().hasAll([
+          'id', 'hunterId', 'depth', 'seed', 'gateRank', 'realmName', 'bossName',
+          'tileCount', 'cleared', 'clearCount', 'bestTurns',
+          'lastEnteredAtIso', 'lastClearedAtIso', 'activeRun', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'hunterId', 'depth', 'seed', 'gateRank', 'realmName', 'bossName',
+          'tileCount', 'cleared', 'clearCount', 'bestTurns',
+          'lastEnteredAtIso', 'lastClearedAtIso', 'activeRun', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.hunterId)
+        && data.depth is number && data.depth >= 1 && data.depth <= 10000
+        && data.seed is number && data.seed >= 1 && data.seed <= 2147483647
+        && data.gateRank in ['E', 'D', 'C', 'B', 'A', 'S']
+        && data.realmName is string && data.realmName.size() >= 1 && data.realmName.size() <= 80
+        && data.bossName is string && data.bossName.size() >= 1 && data.bossName.size() <= 80
+        && data.tileCount is number && data.tileCount >= 1 && data.tileCount <= 25
+        && data.cleared is bool
+        && data.clearCount is number && data.clearCount >= 0 && data.clearCount <= 100000
+        && data.bestTurns is number && data.bestTurns >= 0 && data.bestTurns <= 100000
+        && data.lastEnteredAtIso is string && data.lastEnteredAtIso.size() <= 40
+        && data.lastClearedAtIso is string && data.lastClearedAtIso.size() <= 40
+        && (data.activeRun == null || isValidSavedGateActiveRun(data.activeRun))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // Strict create-time key allowlist (updates enforce strict keys via affectedKeys().hasOnly)
@@ -384,6 +453,56 @@ service cloud.firestore {
             ) || isAdmin()
           );
         allow delete: if isAdmin() && isValidId(hunterId) && isValidId(planId);
+      }
+
+      // /hunters/{hunterId}/gates/{gateId}
+      match /gates/{gateId} {
+        allow get: if isSignedIn()
+          && isValidId(hunterId)
+          && isValidId(gateId)
+          && (isOwner(hunterId) || isAdmin())
+          && exists(/databases/$(database)/documents/hunters/$(hunterId));
+        allow list: if isSignedIn()
+          && isValidId(hunterId)
+          && (isOwner(hunterId) || isAdmin())
+          && resource.data.hunterId == hunterId;
+        allow create: if isVerifiedHunter()
+          && isValidId(hunterId)
+          && isValidId(gateId)
+          && isValidSavedGate(incoming())
+          && incoming().id == gateId
+          && incoming().hunterId == hunterId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isOwner(hunterId) || isAdmin())
+          && exists(/databases/$(database)/documents/hunters/$(hunterId));
+        allow update: if isVerifiedHunter()
+          && resource != null
+          && isValidId(hunterId)
+          && isValidId(gateId)
+          && isValidSavedGate(incoming())
+          && incoming().id == existing().id
+          && incoming().hunterId == existing().hunterId
+          && incoming().depth == existing().depth
+          && incoming().seed == existing().seed
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/hunters/$(hunterId))
+          && (
+            (
+              isOwner(hunterId)
+              && (!existing().cleared || incoming().cleared == true)
+              && incoming().clearCount >= existing().clearCount
+              && (
+                // Action 1: Enter/resume/save active run snapshot inside saved gate
+                incoming().diff(existing()).affectedKeys().hasOnly(['activeRun', 'lastEnteredAtIso', 'updatedAt']) ||
+                incoming().diff(existing()).affectedKeys().hasOnly(['activeRun', 'updatedAt']) ||
+                // Action 2: Record gate victory / clear progress
+                incoming().diff(existing()).affectedKeys().hasOnly(['cleared', 'clearCount', 'bestTurns', 'lastClearedAtIso', 'activeRun', 'updatedAt'])
+              )
+            ) || isAdmin()
+          );
+        allow delete: if isAdmin() && isValidId(hunterId) && isValidId(gateId);
       }
     }
   }
