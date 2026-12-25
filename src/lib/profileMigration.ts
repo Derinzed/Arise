@@ -1,5 +1,19 @@
 import { CURRENT_SCHEMA_VERSION } from '../data/config/progression';
-import type { AvatarConfig, HunterProfile } from '../types/arise';
+import type { AvatarConfig, DungeonProgress, HunterProfile } from '../types/arise';
+
+export const DEFAULT_DUNGEON_PROGRESS: DungeonProgress = {
+  gold: 0,
+  highestGateCleared: 0,
+  totalMonstersSlain: 0,
+  totalRuns: 0,
+  healthPotions: 2,
+  greaterHealthPotions: 0,
+  staminaPotions: 1,
+  ownedShopItemIds: [],
+  equippedShopWeaponId: '',
+  equippedShopArmorId: '',
+  equippedAccessoryId: '',
+};
 
 export const DEFAULT_AVATAR_CONFIG: AvatarConfig = {
   bodyType: 'athletic',
@@ -56,6 +70,7 @@ export function createInitialHunterProfile(uid: string, username: string): Hunte
     activePlanId: '',
     activeSpecialQuest: null,
     lastPenaltyNotice: null,
+    dungeon: { ...DEFAULT_DUNGEON_PROGRESS, ownedShopItemIds: [] },
   };
 }
 
@@ -87,5 +102,12 @@ export function hydrateHunterProfile(raw: Partial<HunterProfile> & { uid: string
     levelUpRewards: Array.isArray(raw.levelUpRewards) ? raw.levelUpRewards : [],
     activeSpecialQuest: raw.activeSpecialQuest ?? null,
     lastPenaltyNotice: raw.lastPenaltyNotice ?? null,
+    dungeon: {
+      ...DEFAULT_DUNGEON_PROGRESS,
+      ...(raw.dungeon ?? {}),
+      ownedShopItemIds: Array.isArray(raw.dungeon?.ownedShopItemIds)
+        ? raw.dungeon.ownedShopItemIds
+        : [],
+    },
   };
 }

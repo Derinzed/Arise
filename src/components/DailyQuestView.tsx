@@ -1,12 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
   CalendarPlus,
   Check,
   CheckCircle2,
   Edit3,
   Flame,
+  Minus,
   Play,
+  Plus,
   ShieldAlert,
   Sparkles,
   Trophy,
@@ -38,6 +41,7 @@ interface Props {
   onDeclineSpecialQuest: () => Promise<void>;
   onDismissPenaltyNotice: () => Promise<void>;
   onOpenNextMonthModal: () => void;
+  onOpenQuestAlert: () => void;
   onInspectExercise: (exercise: ExerciseDefinition) => void;
 }
 
@@ -52,9 +56,28 @@ export const DailyQuestView: React.FC<Props> = ({
   onDeclineSpecialQuest,
   onDismissPenaltyNotice,
   onOpenNextMonthModal,
+  onOpenQuestAlert,
   onInspectExercise,
 }) => {
   const [editingQuest, setEditingQuest] = useState(false);
+  const [customLogInputs, setCustomLogInputs] = useState<Record<string, string>>({});
+
+  const handleLogCustomDelta = async (
+    dayDate: string,
+    exerciseId: string,
+    currentCompleted: number,
+    target: number
+  ) => {
+    const raw = customLogInputs[exerciseId];
+    const delta = Number(raw);
+    if (!Number.isFinite(delta) || delta <= 0) return;
+    setCustomLogInputs((prev) => ({ ...prev, [exerciseId]: '' }));
+    await onUpdateExerciseProgress(
+      dayDate,
+      exerciseId,
+      Math.min(target, Number((currentCompleted + delta).toFixed(1)))
+    );
+  };
 
   const rank = getRankForLevel(profile.level);
   const xpNeeded = xpRequiredForLevel(profile.level);
@@ -238,12 +261,22 @@ export const DailyQuestView: React.FC<Props> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {todayDay && !todayDay.isOffDay && !monthExpired && (
+                <button
+                  type="button"
+                  onClick={onOpenQuestAlert}
+                  className="min-h-[42px] px-3.5 py-2 rounded-lg border border-sky-400/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  Quest Alert
+                </button>
+              )}
               {todayDay && !todayDay.isOffDay && !monthExpired && todayDay.status !== 'completed' && (
                 <button
                   type="button"
                   onClick={() => setEditingQuest(true)}
-                  className="min-h-[42px] px-3.5 py-2 rounded-lg border border-sky-400/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-700 hover:border-sky-400/40 bg-slate-900/70 hover:bg-sky-500/10 text-slate-200 hover:text-sky-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                 >
                   <Edit3 className="w-3.5 h-3.5" />
                   Edit Quest
@@ -339,6 +372,21 @@ export const DailyQuestView: React.FC<Props> = ({
                           <>
                             <button
                               type="button"
+                              disabled={busy || item.completed <= 0}
+                              aria-label={`Subtract ${incrementStep} ${def.unitLabel} from ${def.name}`}
+                              onClick={() =>
+                                void onUpdateExerciseProgress(
+                                  todayDay.date,
+                                  item.exerciseId,
+                                  Math.max(0, Number((item.completed - incrementStep).toFixed(1)))
+                                )
+                              }
+                              className="min-h-[40px] min-w-[40px] rounded-lg border border-slate-700 hover:border-slate-500 disabled:opacity-35 text-slate-300 flex items-center justify-center"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
                               disabled={busy}
                               onClick={() =>
                                 void onUpdateExerciseProgress(
@@ -347,9 +395,10 @@ export const DailyQuestView: React.FC<Props> = ({
                                   Math.min(item.target, Number((item.completed + incrementStep).toFixed(1)))
                                 )
                               }
-                              className="min-h-[40px] px-3 py-1.5 rounded-lg border border-sky-400/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200 font-mono text-xs font-semibold tabular-nums"
+                              className="min-h-[40px] px-3 py-1.5 rounded-lg border border-sky-400/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200 font-mono text-xs font-semibold tabular-nums inline-flex items-center gap-1"
                             >
-                              +{incrementStep}
+                              <Plus className="w-3 h-3" />
+                              {incrementStep}
                             </button>
                             <button
                               type="button"
@@ -366,6 +415,63 @@ export const DailyQuestView: React.FC<Props> = ({
                         )}
                       </div>
                     </div>
+
+                    {/* Custom All-Day Progress Entry */}
+                    {!item.isCompleted && (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-500">
+                          Log partial progress anytime during the day
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            min={0}
+                            step={def.metricType === 'km' ? 0.1 : 1}
+                            placeholder={`Add ${def.unitLabel}`}
+                            aria-label={`Add custom ${def.unitLabel} for ${def.name}`}
+                            value={customLogInputs[item.exerciseId] ?? ''}
+                            onChange={(e) =>
+                              setCustomLogInputs((prev) => ({
+                                ...prev,
+                                [item.exerciseId]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleLogCustomDelta(
+                                  todayDay.date,
+                                  item.exerciseId,
+                                  item.completed,
+                                  item.target
+                                );
+                              }
+                            }}
+                            className="w-24 min-h-[38px] px-2.5 rounded-lg bg-slate-900 border border-slate-700 focus:border-sky-400 focus:outline-none font-mono text-xs tabular-nums text-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={
+                              busy ||
+                              !customLogInputs[item.exerciseId] ||
+                              Number(customLogInputs[item.exerciseId]) <= 0
+                            }
+                            onClick={() =>
+                              void handleLogCustomDelta(
+                                todayDay.date,
+                                item.exerciseId,
+                                item.completed,
+                                item.target
+                              )
+                            }
+                            className="min-h-[38px] px-3 rounded-lg border border-slate-700 hover:border-sky-400/50 disabled:opacity-40 text-slate-200 text-xs font-semibold transition-colors"
+                          >
+                            Log
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Progress Bar */}
                     <div className="mt-3 h-1.5 w-full rounded-full bg-slate-800/90 overflow-hidden">

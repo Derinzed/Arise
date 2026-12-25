@@ -62,6 +62,7 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
 
     // Separated create-time full key guard and update-time affectedKeys allowlist
     expect(rules).toContain('function isValidNewHunterKeys(');
+    expect(rules).toContain('function isValidDungeonMap(');
     expect(rules).toContain("affectedKeys().hasOnly(['days', 'offDays', 'updatedAt'])");
   });
 

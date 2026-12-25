@@ -135,6 +135,26 @@ service cloud.firestore {
         && (arr.size() == 0 || (arr[0] is number && arr[0] >= 0 && arr[0] <= 6));
     }
 
+    function isValidDungeonMap(d) {
+      return d is map
+        && d.keys().hasOnly([
+          'gold', 'highestGateCleared', 'totalMonstersSlain', 'totalRuns',
+          'healthPotions', 'greaterHealthPotions', 'staminaPotions',
+          'ownedShopItemIds', 'equippedShopWeaponId', 'equippedShopArmorId', 'equippedAccessoryId'
+        ])
+        && d.gold is number && d.gold >= 0 && d.gold <= 100000000
+        && d.highestGateCleared is number && d.highestGateCleared >= 0 && d.highestGateCleared <= 10000
+        && d.totalMonstersSlain is number && d.totalMonstersSlain >= 0 && d.totalMonstersSlain <= 1000000
+        && d.totalRuns is number && d.totalRuns >= 0 && d.totalRuns <= 1000000
+        && d.healthPotions is number && d.healthPotions >= 0 && d.healthPotions <= 999
+        && d.greaterHealthPotions is number && d.greaterHealthPotions >= 0 && d.greaterHealthPotions <= 999
+        && d.staminaPotions is number && d.staminaPotions >= 0 && d.staminaPotions <= 999
+        && isValidStringArray(d.ownedShopItemIds, 100)
+        && d.equippedShopWeaponId is string && d.equippedShopWeaponId.size() <= 64
+        && d.equippedShopArmorId is string && d.equippedShopArmorId.size() <= 64
+        && d.equippedAccessoryId is string && d.equippedAccessoryId.size() <= 64;
+    }
+
     // Strict create-time key allowlist (updates enforce strict keys via affectedKeys().hasOnly)
     function isValidNewHunterKeys(data) {
       return data.keys().hasAll([
@@ -153,7 +173,7 @@ service cloud.firestore {
           'streak', 'longestStreak', 'workoutsCompleted', 'specialQuestsCompleted',
           'stats', 'avatar', 'unlockedGearIds', 'revokedGearIds',
           'unlockedAchievementIds', 'levelUpRewards', 'lastEvaluatedDate',
-          'activePlanId', 'activeSpecialQuest', 'lastPenaltyNotice',
+          'activePlanId', 'activeSpecialQuest', 'lastPenaltyNotice', 'dungeon',
           'createdAt', 'updatedAt'
         ]);
     }
@@ -189,6 +209,7 @@ service cloud.firestore {
         && data.activePlanId is string && data.activePlanId.size() <= 64
         && (!('activeSpecialQuest' in data) || data.activeSpecialQuest == null || data.activeSpecialQuest is map)
         && (!('lastPenaltyNotice' in data) || data.lastPenaltyNotice == null || data.lastPenaltyNotice is map)
+        && (!('dungeon' in data) || data.dungeon == null || isValidDungeonMap(data.dungeon))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -308,7 +329,7 @@ service cloud.firestore {
               'workoutsCompleted', 'specialQuestsCompleted', 'stats',
               'avatar', 'unlockedGearIds', 'revokedGearIds',
               'unlockedAchievementIds', 'levelUpRewards', 'lastEvaluatedDate',
-              'activePlanId', 'activeSpecialQuest', 'lastPenaltyNotice', 'updatedAt'
+              'activePlanId', 'activeSpecialQuest', 'lastPenaltyNotice', 'dungeon', 'updatedAt'
             ])
           ) || isAdmin()
         );

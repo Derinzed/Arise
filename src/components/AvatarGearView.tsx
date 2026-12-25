@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Award, Check, Lock, ShieldAlert, Sparkles } from 'lucide-react';
+import { Award, Bell, BellRing, Check, Lock, ShieldAlert, Sparkles } from 'lucide-react';
 import { ACHIEVEMENTS_CATALOG } from '../data/config/achievements';
 import { GEAR_CATALOG } from '../data/config/gear';
 import {
@@ -9,6 +9,7 @@ import {
   getRankForLevel,
 } from '../data/config/progression';
 import { EXERCISE_BY_ID } from '../data/exercises';
+import type { DeviceNotificationState } from '../lib/questNotifications';
 import { getPhysiquePrescription } from '../lib/workoutGenerator';
 import type {
   AvatarConfig,
@@ -36,6 +37,11 @@ export interface ProfileSettingsUpdatePayload {
 interface Props {
   profile: HunterProfile;
   saving: boolean;
+  notificationState: DeviceNotificationState;
+  deviceAlertsEnabled: boolean;
+  onEnableDeviceNotifications: () => Promise<void>;
+  onToggleDeviceAlerts: (enabled: boolean) => void;
+  onSendTestQuestAlert: () => Promise<void>;
   onSaveAvatar: (avatar: AvatarConfig) => Promise<void>;
   onSaveProfileSettings: (payload: ProfileSettingsUpdatePayload) => Promise<void>;
 }
@@ -46,6 +52,11 @@ const GLOW_COLORS = ['#38BDF8', '#22D3EE', '#60A5FA', '#818CF8', '#A855F7', '#F4
 export const AvatarGearView: React.FC<Props> = ({
   profile,
   saving,
+  notificationState,
+  deviceAlertsEnabled,
+  onEnableDeviceNotifications,
+  onToggleDeviceAlerts,
+  onSendTestQuestAlert,
   onSaveAvatar,
   onSaveProfileSettings,
 }) => {
@@ -329,10 +340,27 @@ export const AvatarGearView: React.FC<Props> = ({
                       <p className="text-xs font-mono text-slate-400 pt-1">
                         {item.specialQuestOnly
                           ? 'Unlock: 1% Special Quest'
-                          : `Unlock: Level ${item.unlockLevel}`}
+                          : item.unlockWorkoutsRequired
+                            ? `Unlock: ${item.unlockWorkoutsRequired} Daily Quests`
+                            : `Unlock: Level ${item.unlockLevel}`}
                         {' · '}
                         <span className="capitalize">{item.rarity}</span>
                       </p>
+                      {item.combatBonus && Object.keys(item.combatBonus).length > 0 && (
+                        <p className="text-[11px] font-mono text-sky-300/90">
+                          {[
+                            item.combatBonus.attack ? `+${item.combatBonus.attack} ATK` : null,
+                            item.combatBonus.defense ? `+${item.combatBonus.defense} DEF` : null,
+                            item.combatBonus.maxHp ? `+${item.combatBonus.maxHp} HP` : null,
+                            item.combatBonus.maxStamina ? `+${item.combatBonus.maxStamina} STA` : null,
+                            item.combatBonus.critChance
+                              ? `+${Math.round(item.combatBonus.critChance * 100)}% Crit`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
@@ -773,6 +801,70 @@ export const AvatarGearView: React.FC<Props> = ({
                 untouched).
               </span>
             </label>
+
+            {/* System Quest Notifications (Web & Installed PWA) */}
+            <div className="pt-4 border-t border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-slate-200">
+                    System Quest Notifications
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Pop-up quest alerts appear automatically each new training day. Enable device
+                    notifications for native alerts when installed on Android or opened on the web.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {notificationState === 'default' && (
+                    <button
+                      type="button"
+                      onClick={() => void onEnableDeviceNotifications()}
+                      className="min-h-[40px] px-3.5 py-2 rounded-lg border border-sky-400/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Bell className="w-3.5 h-3.5" />
+                      Enable Device Alerts
+                    </button>
+                  )}
+
+                  {notificationState === 'granted' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onToggleDeviceAlerts(!deviceAlertsEnabled)}
+                        className={`min-h-[40px] px-3.5 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                          deviceAlertsEnabled
+                            ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                            : 'border-slate-700 bg-slate-900 text-slate-300'
+                        }`}
+                      >
+                        <BellRing className="w-3.5 h-3.5" />
+                        {deviceAlertsEnabled ? 'Device Alerts On' : 'Device Alerts Paused'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onSendTestQuestAlert()}
+                        className="min-h-[40px] px-3 py-2 rounded-lg border border-slate-700 hover:border-sky-400/40 text-slate-200 hover:text-sky-200 text-xs font-medium transition-colors"
+                      >
+                        Preview Alert
+                      </button>
+                    </>
+                  )}
+
+                  {notificationState === 'denied' && (
+                    <span className="text-xs text-slate-400">
+                      Blocked in browser settings · In-app quest pop-ups remain active
+                    </span>
+                  )}
+
+                  {notificationState === 'unsupported' && (
+                    <span className="text-xs text-slate-400">
+                      In-app quest pop-ups active
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
               {saveError ? (

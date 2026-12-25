@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
   CalendarPlus,
+  Coins,
   Database,
   RefreshCw,
   RotateCcw,
@@ -26,9 +28,11 @@ interface Props {
   plan: MonthlyPlan | null;
   busy: boolean;
   onGrantXp: (amount: number) => Promise<void>;
+  onGrantGold: (amount: number) => Promise<void>;
   onForceSpecialQuest: () => Promise<void>;
   onSimulateMissedDay: () => Promise<void>;
   onResetTodayQuest: () => Promise<void>;
+  onTestQuestAlert: () => Promise<void>;
   onOpenNextMonthModal: () => void;
 }
 
@@ -38,9 +42,11 @@ export const AdminConsoleView: React.FC<Props> = ({
   plan,
   busy,
   onGrantXp,
+  onGrantGold,
   onForceSpecialQuest,
   onSimulateMissedDay,
   onResetTodayQuest,
+  onTestQuestAlert,
   onOpenNextMonthModal,
 }) => {
   const [admins, setAdmins] = useState<AdminRecord[]>([]);
@@ -197,6 +203,32 @@ export const AdminConsoleView: React.FC<Props> = ({
             <div>
               <p className="text-sm font-semibold text-white">Test Monthly Check-In</p>
               <p className="text-xs text-slate-400">Open weekly review & next month</p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void onTestQuestAlert()}
+            className="min-h-[48px] px-4 py-3 rounded-xl border border-sky-400/35 bg-sky-500/10 hover:bg-sky-500/20 text-left flex items-center gap-3 transition-colors"
+          >
+            <Bell className="w-4 h-4 text-sky-300 shrink-0" />
+            <div>
+              <p className="text-sm font-semibold text-white">Trigger Quest Notification</p>
+              <p className="text-xs text-slate-400">Pop up today&apos;s System alert &amp; OS ping</p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void onGrantGold(500)}
+            className="min-h-[48px] px-4 py-3 rounded-xl border border-amber-400/35 bg-amber-500/10 hover:bg-amber-500/20 text-left flex items-center gap-3 transition-colors"
+          >
+            <Coins className="w-4 h-4 text-amber-300 shrink-0" />
+            <div>
+              <p className="text-sm font-semibold text-white">Grant +500 Gold</p>
+              <p className="text-xs text-slate-400">Test Dungeon Gold Store purchases</p>
             </div>
           </button>
         </div>

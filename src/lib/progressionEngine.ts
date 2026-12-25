@@ -1,5 +1,9 @@
 import { evaluateUnlockedAchievements } from '../data/config/achievements';
-import { GEAR_BY_ID, getGearUnlockedAtLevel } from '../data/config/gear';
+import {
+  GEAR_BY_ID,
+  getGearUnlockedAtLevel,
+  getGearUnlockedByWorkouts,
+} from '../data/config/gear';
 import {
   DAILY_QUEST_COMPLETION_BONUS_XP,
   MAX_STREAK_BONUS_XP,
@@ -80,6 +84,14 @@ export function applyXpAndProgression(
     };
     levelUpRewards.push(reward);
     newRewards.push(reward);
+  }
+
+  // Grant special weapons & armor unlocked by completing Daily Exercise Quests
+  for (const questGear of getGearUnlockedByWorkouts(profile.workoutsCompleted)) {
+    if (!unlockedGearSet.has(questGear.id)) {
+      unlockedGearSet.add(questGear.id);
+      revokedGearSet.delete(questGear.id);
+    }
   }
 
   let updatedProfile: HunterProfile = {

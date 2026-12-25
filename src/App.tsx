@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   BookOpen,
@@ -6,6 +6,7 @@ import {
   LogOut,
   Shield,
   Sword,
+  Swords,
   User as UserIcon,
 } from 'lucide-react';
 import { AdminConsoleView } from './components/AdminConsoleView';
@@ -15,6 +16,7 @@ import {
   type ProfileSettingsUpdatePayload,
 } from './components/AvatarGearView';
 import { DailyQuestView } from './components/DailyQuestView';
+import { DungeonView } from './components/DungeonView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExerciseLibraryView } from './components/ExerciseLibraryView';
 import { ExerciseVideoModal } from './components/ExerciseVideoModal';
@@ -23,6 +25,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { OnboardingFlow } from './components/OnboardingFlow';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ScheduleView } from './components/ScheduleView';
+import { SystemQuestNotificationModal } from './components/SystemQuestNotificationModal';
 import {
   initializeAuthenticatedHunter,
   signOutHunter,
@@ -43,14 +46,28 @@ import {
   evaluateMissedWorkouts,
 } from './lib/progressionEngine';
 import {
+  clearQuestDateAcknowledged,
+  type DeviceNotificationState,
+  dispatchSystemQuestDeviceNotification,
+  getDeviceNotificationState,
+  getLastAcknowledgedQuestDate,
+  isDeviceAlertsPreferenceEnabled,
+  markQuestDateAcknowledged,
+  requestDeviceNotificationPermission,
+  setDeviceAlertsPreference,
+  shouldShowDailyQuestAlert,
+} from './lib/questNotifications';
+import {
   completeSpecialQuest,
   failSpecialQuestWithoutPenalty,
   rollSpecialQuest,
 } from './lib/specialQuestEngine';
+import { getNormalizedDungeonProgress } from './lib/dungeonEngine';
 import { generateMonthlyPlan, modifyDayQuestExercises } from './lib/workoutGenerator';
 import type {
   AvatarConfig,
   DailyQuestExercise,
+  DungeonProgress,
   ExerciseDefinition,
   FitnessGoalId,
   FitnessLevel,
@@ -61,7 +78,7 @@ import type {
   WeeklyFeedbackOption,
 } from './types/arise';
 
-type ActiveView = 'quests' | 'library' | 'schedule' | 'hunter' | 'admin';
+type ActiveView = 'quests' | 'dungeon' | 'library' | 'schedule' | 'hunter' | 'admin';
 
 function AriseAppShell() {
   const [authReady, setAuthReady] = useState(false);
@@ -78,15 +95,45 @@ function AriseAppShell() {
   const [activeView, setActiveView] = useState<ActiveView>('quests');
   const [selectedExercise, setSelectedExercise] = useState<ExerciseDefinition | null>(null);
   const [showNextMonthModal, setShowNextMonthModal] = useState(false);
+  const [showQuestAlertModal, setShowQuestAlertModal] = useState(false);
+  const [notificationState, setNotificationState] = useState<DeviceNotificationState>(() =>
+    getDeviceNotificationState()
+  );
+  const [deviceAlertsEnabled, setDeviceAlertsEnabled] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
 
-  const todayDateKey = getTodayDateKey();
+  const [todayDateKey, setTodayDateKey] = useState(() => getTodayDateKey());
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
     }, 4500);
+  }, []);
+
+  // Keep todayDateKey synced when the PWA/web app resumes from background or crosses midnight
+  useEffect(() => {
+    const syncTodayKey = () => {
+      const latest = getTodayDateKey();
+      setTodayDateKey((prev) => (prev === latest ? prev : latest));
+      setNotificationState(getDeviceNotificationState());
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncTodayKey();
+      }
+    };
+
+    window.addEventListener('focus', syncTodayKey);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const intervalId = window.setInterval(syncTodayKey, 60_000);
+
+    return () => {
+      window.removeEventListener('focus', syncTodayKey);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(intervalId);
+    };
   }, []);
 
   useEffect(() => {
@@ -98,6 +145,9 @@ function AriseAppShell() {
         setPlan(null);
         setIsAdmin(false);
         setActiveView('quests');
+        setShowQuestAlertModal(false);
+      } else {
+        setDeviceAlertsEnabled(isDeviceAlertsPreferenceEnabled(user.uid));
       }
     });
     return unsub;
@@ -169,6 +219,89 @@ function AriseAppShell() {
     };
   }, [authReady, firebaseUser, todayDateKey, reloadNonce]);
 
+  const todayQuestDay = useMemo(() => {
+    if (!plan) return undefined;
+    return plan.days.find((d) => d.date === todayDateKey);
+  }, [plan, todayDateKey]);
+
+  const monthExpired = useMemo(() => {
+    if (!plan) return true;
+    return todayDateKey > plan.endDate || plan.status === 'completed';
+  }, [plan, todayDateKey]);
+
+  // Automatically notify the player when a new daily quest arrives (Web & Installed PWA)
+  useEffect(() => {
+    if (!profile || !profile.onboardingComplete || !plan || !todayQuestDay) return;
+    const shouldNotify = shouldShowDailyQuestAlert({
+      todayDateKey,
+      todayDay: todayQuestDay,
+      lastAcknowledgedDate: getLastAcknowledgedQuestDate(profile.uid),
+      monthExpired,
+    });
+    if (!shouldNotify) return;
+
+    setShowQuestAlertModal(true);
+    void dispatchSystemQuestDeviceNotification({
+      uid: profile.uid,
+      username: profile.username,
+      day: todayQuestDay,
+    });
+  }, [profile, plan, todayQuestDay, todayDateKey, monthExpired]);
+
+  const handleAcknowledgeQuestAlert = useCallback(() => {
+    if (profile) {
+      markQuestDateAcknowledged(profile.uid, todayDateKey);
+    }
+    setShowQuestAlertModal(false);
+  }, [profile, todayDateKey]);
+
+  const handleEnableDeviceNotifications = useCallback(async () => {
+    if (!profile) return;
+    const nextState = await requestDeviceNotificationPermission(profile.uid);
+    setNotificationState(nextState);
+    if (nextState === 'granted') {
+      setDeviceAlertsEnabled(true);
+      showToast('Device quest alerts enabled.');
+      if (todayQuestDay && !todayQuestDay.isOffDay) {
+        await dispatchSystemQuestDeviceNotification({
+          uid: profile.uid,
+          username: profile.username,
+          day: todayQuestDay,
+          force: true,
+        });
+      }
+    } else if (nextState === 'denied') {
+      showToast('Browser notifications are blocked. In-app System quest alerts remain active.');
+    }
+  }, [profile, todayQuestDay, showToast]);
+
+  const handleToggleDeviceAlerts = useCallback(
+    (enabled: boolean) => {
+      if (!profile) return;
+      setDeviceAlertsPreference(profile.uid, enabled);
+      setDeviceAlertsEnabled(enabled);
+      showToast(enabled ? 'Device quest alerts enabled.' : 'Device quest alerts paused.');
+    },
+    [profile, showToast]
+  );
+
+  const handlePreviewQuestAlert = useCallback(async () => {
+    if (!profile || !todayQuestDay || todayQuestDay.isOffDay) {
+      showToast('No active training quest scheduled for today.');
+      return;
+    }
+    clearQuestDateAcknowledged(profile.uid);
+    setShowQuestAlertModal(true);
+    if (notificationState === 'granted') {
+      await dispatchSystemQuestDeviceNotification({
+        uid: profile.uid,
+        username: profile.username,
+        day: todayQuestDay,
+        force: true,
+      });
+    }
+  }, [profile, todayQuestDay, notificationState, showToast]);
+
   const handleCompleteOnboarding = async (data: {
     gender: Gender;
     weightKg: number;
@@ -214,6 +347,7 @@ function AriseAppShell() {
         lastEvaluatedDate: todayDateKey,
       });
 
+      clearQuestDateAcknowledged(profile.uid);
       setProfile({ ...updatedProfile, activePlanId: month1.id });
       setPlan(month1);
       showToast('Month 1 Quest Plan generated. Your training begins today.');
@@ -535,6 +669,7 @@ function AriseAppShell() {
         lastEvaluatedDate: todayDateKey,
       });
 
+      clearQuestDateAcknowledged(profile.uid);
       setPlan(nextPlan);
       setProfile({
         ...profile,
@@ -649,6 +784,33 @@ function AriseAppShell() {
     }
   };
 
+  const handleSaveDungeonProgress = useCallback(
+    async (nextDungeon: DungeonProgress, toastMessage?: string) => {
+      if (!profile) return;
+      setBusy(true);
+      try {
+        await updateHunterProfileFields(profile.uid, { dungeon: nextDungeon });
+        setProfile((prev) => (prev ? { ...prev, dungeon: nextDungeon } : prev));
+        if (toastMessage) {
+          showToast(toastMessage);
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [profile, showToast]
+  );
+
+  const handleAdminGrantGold = async (amount: number) => {
+    if (!profile) return;
+    const current = getNormalizedDungeonProgress(profile);
+    const nextDungeon: DungeonProgress = {
+      ...current,
+      gold: Math.min(100_000_000, current.gold + amount),
+    };
+    await handleSaveDungeonProgress(nextDungeon, `[Admin] Granted +${amount} Gold.`);
+  };
+
   if (!authReady || (firebaseUser && loadingData && !profile)) {
     return (
       <div className="min-h-screen bg-[#060B18] text-slate-100 flex items-center justify-center p-6">
@@ -709,6 +871,7 @@ function AriseAppShell() {
 
   const navItems: Array<{ id: ActiveView; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'quests', label: 'Quests', icon: Sword },
+    { id: 'dungeon', label: 'Dungeon', icon: Swords },
     { id: 'library', label: 'Library', icon: BookOpen },
     { id: 'schedule', label: 'Schedule', icon: Calendar },
     { id: 'hunter', label: 'Hunter', icon: UserIcon },
@@ -776,7 +939,17 @@ function AriseAppShell() {
             onDeclineSpecialQuest={handleDeclineSpecialQuest}
             onDismissPenaltyNotice={handleDismissPenaltyNotice}
             onOpenNextMonthModal={() => setShowNextMonthModal(true)}
+            onOpenQuestAlert={() => setShowQuestAlertModal(true)}
             onInspectExercise={(ex) => setSelectedExercise(ex)}
+          />
+        )}
+
+        {activeView === 'dungeon' && (
+          <DungeonView
+            profile={profile}
+            busy={busy}
+            onSaveDungeonProgress={handleSaveDungeonProgress}
+            onOpenArmory={() => setActiveView('hunter')}
           />
         )}
 
@@ -796,6 +969,11 @@ function AriseAppShell() {
           <AvatarGearView
             profile={profile}
             saving={busy}
+            notificationState={notificationState}
+            deviceAlertsEnabled={deviceAlertsEnabled}
+            onEnableDeviceNotifications={handleEnableDeviceNotifications}
+            onToggleDeviceAlerts={handleToggleDeviceAlerts}
+            onSendTestQuestAlert={handlePreviewQuestAlert}
             onSaveAvatar={handleSaveAvatar}
             onSaveProfileSettings={handleSaveProfileSettings}
           />
@@ -808,9 +986,11 @@ function AriseAppShell() {
             plan={plan}
             busy={busy}
             onGrantXp={handleAdminGrantXp}
+            onGrantGold={handleAdminGrantGold}
             onForceSpecialQuest={handleAdminForceSpecialQuest}
             onSimulateMissedDay={handleAdminSimulateMissedDay}
             onResetTodayQuest={handleAdminResetTodayQuest}
+            onTestQuestAlert={handlePreviewQuestAlert}
             onOpenNextMonthModal={() => setShowNextMonthModal(true)}
           />
         )}
@@ -823,7 +1003,11 @@ function AriseAppShell() {
       >
         <div
           className={`grid h-16 items-center ${
-            navItems.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
+            navItems.length === 6
+              ? 'grid-cols-6'
+              : navItems.length === 5
+                ? 'grid-cols-5'
+                : 'grid-cols-4'
           }`}
         >
           {navItems.map((item) => {
@@ -839,7 +1023,7 @@ function AriseAppShell() {
                 }`}
               >
                 <Icon className="w-5 h-5" />
-                <span className="text-[11px] font-medium leading-none">{item.label}</span>
+                <span className="text-[10px] font-medium leading-none">{item.label}</span>
               </button>
             );
           })}
@@ -857,6 +1041,20 @@ function AriseAppShell() {
       )}
 
       {/* Modals */}
+      {showQuestAlertModal && plan && todayQuestDay && !todayQuestDay.isOffDay && !monthExpired && (
+        <SystemQuestNotificationModal
+          profile={profile}
+          monthNumber={plan.monthNumber}
+          day={todayQuestDay}
+          busy={busy}
+          notificationState={notificationState}
+          onEnableDeviceNotifications={handleEnableDeviceNotifications}
+          onUpdateExerciseProgress={handleUpdateExerciseProgress}
+          onInspectExercise={(ex) => setSelectedExercise(ex)}
+          onAcknowledge={handleAcknowledgeQuestAlert}
+        />
+      )}
+
       <ExerciseVideoModal exercise={selectedExercise} onClose={() => setSelectedExercise(null)} />
 
       {showNextMonthModal && (

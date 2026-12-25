@@ -9,6 +9,7 @@ export const GEAR_CATALOG: GearItem[] = [
     rarity: 'common',
     description: 'Standard dark-weave athletic armor issued upon System awakening.',
     statBonus: { vit: 1 },
+    combatBonus: { defense: 1, maxHp: 8 },
     accentColor: '#64748B',
   },
   {
@@ -19,6 +20,7 @@ export const GEAR_CATALOG: GearItem[] = [
     rarity: 'common',
     description: 'Reinforced wrist wraps that stabilize every bodyweight rep.',
     statBonus: { str: 1 },
+    combatBonus: { attack: 2 },
     accentColor: '#94A3B8',
   },
   {
@@ -29,6 +31,7 @@ export const GEAR_CATALOG: GearItem[] = [
     rarity: 'common',
     description: 'Unencumbered mobility for clean form.',
     statBonus: {},
+    combatBonus: {},
     accentColor: '#334155',
   },
   {
@@ -39,6 +42,7 @@ export const GEAR_CATALOG: GearItem[] = [
     rarity: 'common',
     description: 'Accepted the System and began the daily training quest.',
     statBonus: {},
+    combatBonus: {},
     accentColor: '#38BDF8',
   },
   {
@@ -47,9 +51,22 @@ export const GEAR_CATALOG: GearItem[] = [
     slot: 'weapon',
     unlockLevel: 2,
     rarity: 'rare',
-    description: 'Crisp azure-edged training blade awarded at Level 2.',
+    description: 'Crisp azure-edged blade awarded at Level 2. Deals swift piercing blows inside Gates.',
     statBonus: { str: 2, agi: 1 },
+    combatBonus: { attack: 7, critChance: 0.06 },
     accentColor: '#38BDF8',
+  },
+  {
+    id: 'weapon_quest_frostbite',
+    name: "Striker's Frostbite Blade",
+    slot: 'weapon',
+    unlockLevel: 1,
+    unlockWorkoutsRequired: 3,
+    rarity: 'rare',
+    description: 'Special forged frost blade unlocked by completing 3 Daily Exercise Quests.',
+    statBonus: { str: 3, agi: 2 },
+    combatBonus: { attack: 11, critChance: 0.08 },
+    accentColor: '#22D3EE',
   },
   {
     id: 'cloak_cobalt_mantle',
@@ -57,8 +74,9 @@ export const GEAR_CATALOG: GearItem[] = [
     slot: 'cloak',
     unlockLevel: 3,
     rarity: 'rare',
-    description: 'Lightweight luminous cloak woven for relentless conditioning.',
+    description: 'Lightweight luminous cloak woven for relentless conditioning and Gate evasion.',
     statBonus: { agi: 2, end: 1 },
+    combatBonus: { defense: 3, maxStamina: 18, critChance: 0.04 },
     accentColor: '#0EA5E9',
   },
   {
@@ -69,6 +87,7 @@ export const GEAR_CATALOG: GearItem[] = [
     rarity: 'rare',
     description: 'Reinforced slate-blue hunter armor unlocked through steady discipline.',
     statBonus: { vit: 3, str: 1 },
+    combatBonus: { defense: 7, maxHp: 35 },
     accentColor: '#0284C7',
   },
   {
@@ -79,7 +98,20 @@ export const GEAR_CATALOG: GearItem[] = [
     rarity: 'epic',
     description: 'Recognized for unbroken resolve across early hunter ranks.',
     statBonus: { vit: 2, end: 2 },
+    combatBonus: { maxHp: 20, maxStamina: 12 },
     accentColor: '#22D3EE',
+  },
+  {
+    id: 'armor_quest_gatebreaker',
+    name: 'Gatebreaker Obsidian Mail',
+    slot: 'armor',
+    unlockLevel: 1,
+    unlockWorkoutsRequired: 7,
+    rarity: 'epic',
+    description: 'Special dungeon-forged mail unlocked by completing 7 Daily Exercise Quests.',
+    statBonus: { vit: 4, end: 3 },
+    combatBonus: { defense: 13, maxHp: 68, maxStamina: 14 },
+    accentColor: '#3B82F6',
   },
   {
     id: 'weapon_knight_killer',
@@ -87,8 +119,9 @@ export const GEAR_CATALOG: GearItem[] = [
     slot: 'weapon',
     unlockLevel: 7,
     rarity: 'epic',
-    description: 'High-impact precision gear unlocked at Level 7.',
+    description: 'High-impact armor-shredding twinblades unlocked at Level 7.',
     statBonus: { str: 4, agi: 2 },
+    combatBonus: { attack: 19, critChance: 0.12 },
     accentColor: '#60A5FA',
   },
   {
@@ -99,7 +132,20 @@ export const GEAR_CATALOG: GearItem[] = [
     rarity: 'legendary',
     description: 'Obsidian-blue forged chestplate resonating with System energy.',
     statBonus: { str: 3, vit: 4, end: 3 },
+    combatBonus: { attack: 5, defense: 21, maxHp: 115 },
     accentColor: '#818CF8',
+  },
+  {
+    id: 'weapon_quest_demon_daggers',
+    name: "Demon King's Dual Daggers",
+    slot: 'weapon',
+    unlockLevel: 1,
+    unlockWorkoutsRequired: 15,
+    rarity: 'legendary',
+    description: 'Special twin relics unlocked by completing 15 Daily Exercise Quests.',
+    statBonus: { str: 6, agi: 5 },
+    combatBonus: { attack: 29, critChance: 0.16 },
+    accentColor: '#A855F7',
   },
   {
     id: 'cloak_sovereign_shroud',
@@ -109,6 +155,7 @@ export const GEAR_CATALOG: GearItem[] = [
     rarity: 'monarch',
     description: 'Flowing astral mantle worn by elite high-rank hunters.',
     statBonus: { agi: 5, end: 5 },
+    combatBonus: { defense: 12, maxStamina: 40, critChance: 0.1 },
     accentColor: '#A855F7',
   },
   {
@@ -120,6 +167,7 @@ export const GEAR_CATALOG: GearItem[] = [
     rarity: 'monarch',
     description: 'Rare relic forged exclusively for conquering a 1% Special Quest.',
     statBonus: { str: 6, agi: 4, vit: 3, end: 3 },
+    combatBonus: { attack: 36, defense: 8, maxHp: 55, critChance: 0.18 },
     accentColor: '#F43F5E',
   },
 ];
@@ -129,5 +177,15 @@ export const GEAR_BY_ID: Record<string, GearItem> = Object.fromEntries(
 );
 
 export function getGearUnlockedAtLevel(level: number): GearItem[] {
-  return GEAR_CATALOG.filter((item) => !item.specialQuestOnly && item.unlockLevel === level);
+  return GEAR_CATALOG.filter(
+    (item) => !item.specialQuestOnly && !item.unlockWorkoutsRequired && item.unlockLevel === level
+  );
+}
+
+export function getGearUnlockedByWorkouts(workoutsCompleted: number): GearItem[] {
+  return GEAR_CATALOG.filter(
+    (item) =>
+      typeof item.unlockWorkoutsRequired === 'number' &&
+      workoutsCompleted >= item.unlockWorkoutsRequired
+  );
 }

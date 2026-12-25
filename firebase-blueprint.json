@@ -184,6 +184,9 @@
         "lastPenaltyNotice": {
           "type": "object"
         },
+        "dungeon": {
+          "type": "object"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

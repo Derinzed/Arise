@@ -106,11 +106,52 @@ export interface GearItem {
   name: string;
   slot: GearSlot;
   unlockLevel: number;
+  unlockWorkoutsRequired?: number;
   specialQuestOnly?: boolean;
   rarity: 'common' | 'rare' | 'epic' | 'legendary' | 'monarch';
   description: string;
   statBonus: Partial<HunterStats>;
+  combatBonus?: {
+    attack?: number;
+    defense?: number;
+    maxHp?: number;
+    maxStamina?: number;
+    critChance?: number; // 0..1
+  };
   accentColor: string;
+}
+
+export type ShopItemCategory = 'consumable' | 'weapon' | 'armor' | 'accessory';
+
+export interface DungeonShopItem {
+  id: string;
+  name: string;
+  category: ShopItemCategory;
+  cost: number;
+  description: string;
+  accentColor: string;
+  effect?: {
+    healPercent?: number;
+    staminaPercent?: number;
+    attack?: number;
+    defense?: number;
+    maxHp?: number;
+    maxStamina?: number;
+  };
+}
+
+export interface DungeonProgress {
+  gold: number;
+  highestGateCleared: number;
+  totalMonstersSlain: number;
+  totalRuns: number;
+  healthPotions: number;
+  greaterHealthPotions: number;
+  staminaPotions: number;
+  ownedShopItemIds: string[];
+  equippedShopWeaponId: string;
+  equippedShopArmorId: string;
+  equippedAccessoryId: string;
 }
 
 export interface LevelUpReward {
@@ -236,6 +277,7 @@ export interface HunterProfile {
   activePlanId: string;
   activeSpecialQuest?: ActiveSpecialQuest | null;
   lastPenaltyNotice?: PenaltyNotice | null;
+  dungeon?: DungeonProgress;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
