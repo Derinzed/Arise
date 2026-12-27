@@ -9,7 +9,10 @@ import {
   Swords,
   User as UserIcon,
 } from 'lucide-react';
-import { AdminConsoleView } from './components/AdminConsoleView';
+import {
+  AdminConsoleView,
+  type AdminStatsVitalsUpdatePayload,
+} from './components/AdminConsoleView';
 import { AuthScreen } from './components/AuthScreen';
 import {
   AvatarGearView,
@@ -67,7 +70,11 @@ import {
   failSpecialQuestWithoutPenalty,
   rollSpecialQuest,
 } from './lib/specialQuestEngine';
-import { getGateDocId, getNormalizedDungeonProgress } from './lib/dungeonEngine';
+import {
+  applyDailyVitalsRegenIfNeeded,
+  getGateDocId,
+  getNormalizedDungeonProgress,
+} from './lib/dungeonEngine';
 import {
   generateMonthlyPlan,
   modifyDayQuestExercises,
@@ -151,6 +158,40 @@ function AriseAppShell() {
       window.clearInterval(intervalId);
     };
   }, []);
+
+  // Automatically restore account-wide Dungeon HP and 4-Attribute Stamina to 100% each morning at 00:00
+  const lastVitalsRegenAttemptRef = useRef<string>('');
+  useEffect(() => {
+    if (!profile || !profile.onboardingComplete) return;
+    const prevRegenDate = profile.dungeon?.lastVitalsRegenDate ?? '';
+    const attemptKey = `${profile.uid}:${todayDateKey}:${prevRegenDate}`;
+    if (lastVitalsRegenAttemptRef.current === attemptKey) return;
+
+    const regenResult = applyDailyVitalsRegenIfNeeded(profile, todayDateKey);
+    if (!regenResult.regened) return;
+
+    lastVitalsRegenAttemptRef.current = attemptKey;
+    const targetUid = profile.uid;
+    void updateHunterProfileFields(targetUid, { dungeon: regenResult.dungeon })
+      .then(() => {
+        setProfile((prev) =>
+          prev && prev.uid === targetUid ? { ...prev, dungeon: regenResult.dungeon } : prev
+        );
+        if (regenResult.isNewMorning) {
+          showToast(
+            '00:00 Morning Recovery: Account Health & all 4 Stamina bars restored to 100%!'
+          );
+        }
+      })
+      .catch((err) => {
+        console.warn('Could not persist daily 00:00 vitals recovery:', err);
+        lastVitalsRegenAttemptRef.current = '';
+      });
+  }, [
+    profile,
+    todayDateKey,
+    showToast,
+  ]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
@@ -836,25 +877,119 @@ function AriseAppShell() {
   );
 
   const handleSaveGateActiveRun = useCallback(
-    async (depth: number, activeRun: SavedGateActiveRun | null, lastEnteredAtIso?: string) => {
+    async (
+      depth: number,
+      activeRun: SavedGateActiveRun | null,
+      lastEnteredAtIso?: string,
+      persistentProgress?: {
+        claimedChallengeIds: string[];
+        discoveredTileIds: string[];
+        visitedTileIds: string[];
+        totalChallengeCount: number;
+      }
+    ) => {
       const currentProfile = profileRef.current;
       if (!currentProfile) return;
       const gateId = getGateDocId(depth);
-      await updateSavedGateActiveRun(currentProfile.uid, gateId, activeRun, lastEnteredAtIso);
+
+      const writes: Array<Promise<void>> = [
+        updateSavedGateActiveRun(
+          currentProfile.uid,
+          gateId,
+          activeRun,
+          lastEnteredAtIso,
+          persistentProgress
+        ),
+      ];
+
+      let nextDungeonForState: DungeonProgress | null = null;
+      if (activeRun) {
+        const baseDungeon = getNormalizedDungeonProgress(currentProfile);
+        const unchanged =
+          baseDungeon.currentHp === activeRun.playerHp &&
+          baseDungeon.currentStamina?.str === activeRun.playerStamina.str &&
+          baseDungeon.currentStamina?.agi === activeRun.playerStamina.agi &&
+          baseDungeon.currentStamina?.vit === activeRun.playerStamina.vit &&
+          baseDungeon.currentStamina?.end === activeRun.playerStamina.end &&
+          baseDungeon.healthPotions === activeRun.healthPotions &&
+          baseDungeon.greaterHealthPotions === activeRun.greaterHealthPotions &&
+          baseDungeon.staminaPotions === activeRun.staminaPotions &&
+          baseDungeon.lastVitalsRegenDate === todayDateKey;
+
+        if (!unchanged) {
+          nextDungeonForState = {
+            ...baseDungeon,
+            healthPotions: activeRun.healthPotions,
+            greaterHealthPotions: activeRun.greaterHealthPotions,
+            staminaPotions: activeRun.staminaPotions,
+            currentHp: activeRun.playerHp,
+            currentStamina: { ...activeRun.playerStamina },
+            lastVitalsRegenDate: todayDateKey,
+          };
+          writes.push(
+            updateHunterProfileFields(currentProfile.uid, { dungeon: nextDungeonForState })
+          );
+        }
+      }
+
+      await Promise.all(writes);
+
+      if (nextDungeonForState) {
+        const syncedDungeon = nextDungeonForState;
+        setProfile((prev) =>
+          prev && prev.uid === currentProfile.uid ? { ...prev, dungeon: syncedDungeon } : prev
+        );
+      }
+
       setSavedGates((prev) => {
         const existing = prev[depth];
         if (!existing) return prev;
+        const mergedClaimed = persistentProgress
+          ? Array.from(
+              new Set([
+                ...(existing.claimedChallengeIds ?? []),
+                ...persistentProgress.claimedChallengeIds,
+              ])
+            )
+          : existing.claimedChallengeIds;
+        const mergedDiscovered = persistentProgress
+          ? Array.from(
+              new Set([
+                ...(existing.discoveredTileIds ?? []),
+                ...persistentProgress.discoveredTileIds,
+              ])
+            )
+          : existing.discoveredTileIds;
+        const mergedVisited = persistentProgress
+          ? Array.from(
+              new Set([
+                ...(existing.visitedTileIds ?? []),
+                ...persistentProgress.visitedTileIds,
+              ])
+            )
+          : existing.visitedTileIds;
         return {
           ...prev,
           [depth]: {
             ...existing,
             activeRun,
             lastEnteredAtIso: lastEnteredAtIso ?? existing.lastEnteredAtIso,
+            ...(persistentProgress
+              ? {
+                  claimedChallengeIds: mergedClaimed,
+                  discoveredTileIds: mergedDiscovered,
+                  visitedTileIds: mergedVisited,
+                  totalChallengeCount: Math.max(
+                    existing.totalChallengeCount ?? 0,
+                    persistentProgress.totalChallengeCount
+                  ),
+                }
+              : {}),
           },
         };
       });
     },
-    []
+    [todayDateKey]
   );
 
   const handleCompleteGateRun = useCallback(
@@ -898,6 +1033,38 @@ function AriseAppShell() {
       gold: Math.min(100_000_000, current.gold + amount),
     };
     await handleSaveDungeonProgress(nextDungeon, `[Admin] Granted +${amount} Gold.`);
+  };
+
+  const handleAdminUpdateHunterStatsAndVitals = async (
+    payload: AdminStatsVitalsUpdatePayload
+  ) => {
+    setBusy(true);
+    try {
+      await updateHunterProfileFields(payload.targetUid, {
+        level: payload.level,
+        stats: payload.stats,
+        dungeon: payload.dungeon,
+      });
+
+      if (profileRef.current && payload.targetUid === profileRef.current.uid) {
+        // Clear regen dedupe key so simulating a 00:00 rollover triggers immediately
+        lastVitalsRegenAttemptRef.current = '';
+        setProfile((prev) =>
+          prev && prev.uid === payload.targetUid
+            ? {
+                ...prev,
+                level: payload.level,
+                stats: payload.stats,
+                dungeon: payload.dungeon,
+              }
+            : prev
+        );
+      }
+
+      showToast(payload.summaryMessage);
+    } finally {
+      setBusy(false);
+    }
   };
 
   if (!authReady || (firebaseUser && loadingData && !profile)) {
@@ -1037,6 +1204,7 @@ function AriseAppShell() {
           <DungeonView
             profile={profile}
             savedGates={savedGates}
+            todayDateKey={todayDateKey}
             busy={busy}
             onSaveDungeonProgress={handleSaveDungeonProgress}
             onEnsureSavedGate={handleEnsureSavedGate}
@@ -1081,6 +1249,7 @@ function AriseAppShell() {
             currentUid={firebaseUser.uid}
             profile={profile}
             plan={plan}
+            todayDateKey={todayDateKey}
             busy={busy}
             onGrantXp={handleAdminGrantXp}
             onGrantGold={handleAdminGrantGold}
@@ -1089,6 +1258,7 @@ function AriseAppShell() {
             onResetTodayQuest={handleAdminResetTodayQuest}
             onTestQuestAlert={handlePreviewQuestAlert}
             onOpenNextMonthModal={() => setShowNextMonthModal(true)}
+            onUpdateHunterStatsAndVitals={handleAdminUpdateHunterStatsAndVitals}
           />
         )}
       </main>

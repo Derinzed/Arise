@@ -3,7 +3,10 @@ import path from 'path';
 import { describe, expect, it } from 'vitest';
 import { validatePasswordInput, validateUsernameInput } from '../firebase/authService';
 import { formatFirestoreUserError } from '../firebase/errors';
-import { buildGateCompletionCommitPayloads } from '../firebase/hunterRepository';
+import {
+  buildGateCompletionCommitPayloads,
+  sanitizeDungeonProgressForFirestore,
+} from '../firebase/hunterRepository';
 import { DEFAULT_DUNGEON_PROGRESS } from '../lib/profileMigration';
 import type { SavedDungeonGate } from '../types/arise';
 
@@ -74,6 +77,10 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
     expect(rules).toContain('incoming().seed == existing().seed');
     expect(rules).toContain('equippedExplorationAbilityIds');
     expect(rules).toContain('equippedCombatAbilityIds');
+    expect(rules).toContain('currentHp');
+    expect(rules).toContain('currentStamina');
+    expect(rules).toContain('lastVitalsRegenDate');
+    expect(rules).toContain("affectedKeys().hasOnly(['level', 'stats', 'dungeon', 'updatedAt'])");
     expect(rules).toContain('equipmentType');
     expect(rules).toContain("affectedKeys().hasOnly(['days', 'offDays', 'updatedAt'])");
   });
@@ -233,6 +240,131 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
       'Network offline'
     );
     expect(formatFirestoreUserError(null, 'Fallback')).toBe('Fallback');
+  });
+
+  it('sanitizes and persists account-wide currentHp, currentStamina, and lastVitalsRegenDate in dungeon payloads', () => {
+    const sanitized = sanitizeDungeonProgressForFirestore({
+      ...DEFAULT_DUNGEON_PROGRESS,
+      currentHp: 87.6,
+      currentStamina: { str: -5, agi: 24.4, vit: 30, end: 18 },
+      lastVitalsRegenDate: '2026-12-26',
+    });
+    expect(sanitized.currentHp).toBe(88);
+    expect(sanitized.currentStamina).toEqual({ str: 0, agi: 24, vit: 30, end: 18 });
+    expect(sanitized.lastVitalsRegenDate).toBe('2026-12-26');
+
+    const invalidDateSanitized = sanitizeDungeonProgressForFirestore({
+      ...DEFAULT_DUNGEON_PROGRESS,
+      lastVitalsRegenDate: 'not-a-date',
+    });
+    expect(invalidDateSanitized.lastVitalsRegenDate).toBe('');
+
+    const fallbackGate: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'> = {
+      id: 'gate_1',
+      hunterId: 'hunter_uid_vitals',
+      depth: 1,
+      seed: 12345,
+      gateRank: 'E',
+      realmName: 'Cobalt Subway Gate',
+      bossName: 'Blue Venom Kasaka',
+      tileCount: 8,
+      cleared: false,
+      clearCount: 0,
+      bestTurns: 0,
+      lastEnteredAtIso: '2026-12-26T10:00:00.000Z',
+      lastClearedAtIso: '',
+      activeRun: null,
+    };
+
+    const commit = buildGateCompletionCommitPayloads({
+      liveHunterDungeon: DEFAULT_DUNGEON_PROGRESS,
+      fallbackDungeon: DEFAULT_DUNGEON_PROGRESS,
+      liveGate: null,
+      fallbackGateRecord: fallbackGate,
+      runOutcome: {
+        depth: 1,
+        victory: true,
+        goldCollected: 75,
+        monstersSlain: 2,
+        turnsElapsed: 10,
+        healthPotions: 1,
+        greaterHealthPotions: 0,
+        staminaPotions: 0,
+        currentHp: 55,
+        currentStamina: { str: 10, agi: 12, vit: 14, end: 16 },
+        lastVitalsRegenDate: '2026-12-26',
+      },
+      nowIso: '2026-12-26T12:00:00.000Z',
+    });
+
+    expect(commit.nextDungeon.currentHp).toBe(55);
+    expect(commit.nextDungeon.currentStamina).toEqual({ str: 10, agi: 12, vit: 14, end: 16 });
+    expect(commit.nextDungeon.lastVitalsRegenDate).toBe('2026-12-26');
+  });
+
+  it('validates permanent account-bound gate progress in firestore.rules and unions claimed challenges monotonically', () => {
+    expect(rules).toContain('function isValidGatePersistentProgress(');
+    expect(rules).toContain('claimedChallengeIds');
+    expect(rules).toContain('discoveredTileIds');
+    expect(rules).toContain('visitedTileIds');
+    expect(rules).toContain('totalChallengeCount');
+
+    const liveGate: SavedDungeonGate = {
+      id: 'gate_1',
+      hunterId: 'hunter_perm_1',
+      depth: 1,
+      seed: 999111,
+      gateRank: 'E',
+      realmName: 'Cobalt Subway Gate',
+      bossName: 'Blue Venom Kasaka',
+      tileCount: 8,
+      totalChallengeCount: 16,
+      cleared: true,
+      clearCount: 1,
+      bestTurns: 12,
+      lastEnteredAtIso: '2026-12-26T10:00:00.000Z',
+      lastClearedAtIso: '2026-12-26T10:15:00.000Z',
+      claimedChallengeIds: ['ch_1_1', 'ch_1_boss'],
+      discoveredTileIds: ['tile_2_2', 'tile_2_1'],
+      visitedTileIds: ['tile_2_2'],
+      activeRun: null,
+    };
+
+    // Re-entering a cleared gate to claim a leftover side room banks 100% side gold and unions claimedChallengeIds
+    const sideLootExit = buildGateCompletionCommitPayloads({
+      liveHunterDungeon: { ...DEFAULT_DUNGEON_PROGRESS, gold: 200, highestGateCleared: 1 },
+      fallbackDungeon: DEFAULT_DUNGEON_PROGRESS,
+      liveGate,
+      fallbackGateRecord: liveGate,
+      runOutcome: {
+        depth: 1,
+        victory: false,
+        bankFullGold: true,
+        goldCollected: 45,
+        monstersSlain: 1,
+        turnsElapsed: 4,
+        healthPotions: 1,
+        greaterHealthPotions: 0,
+        staminaPotions: 0,
+        claimedChallengeIds: ['ch_1_1', 'ch_1_7'],
+        discoveredTileIds: ['tile_2_2', 'tile_3_2'],
+        visitedTileIds: ['tile_2_2', 'tile_3_2'],
+        totalChallengeCount: 16,
+      },
+      nowIso: '2026-12-26T11:00:00.000Z',
+    });
+
+    expect(sideLootExit.nextDungeon.gold).toBe(245);
+    expect(sideLootExit.committedGate.clearCount).toBe(1);
+    expect(sideLootExit.committedGate.claimedChallengeIds).toEqual(
+      expect.arrayContaining(['ch_1_1', 'ch_1_boss', 'ch_1_7'])
+    );
+    expect(sideLootExit.committedGate.discoveredTileIds).toEqual(
+      expect.arrayContaining(['tile_2_2', 'tile_2_1', 'tile_3_2'])
+    );
+    expect(sideLootExit.committedGate.visitedTileIds).toEqual(
+      expect.arrayContaining(['tile_2_2', 'tile_3_2'])
+    );
   });
 });
 

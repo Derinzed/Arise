@@ -64,6 +64,24 @@ export function sanitizeDungeonProgressForFirestore(d: DungeonProgress): Dungeon
     equippedExplorationAbilityIds: sanitizeStringList(d.equippedExplorationAbilityIds, 4),
     equippedCombatAbilityIds: sanitizeStringList(d.equippedCombatAbilityIds, 4),
   };
+
+  if (typeof d.currentHp === 'number' && Number.isFinite(d.currentHp)) {
+    sanitized.currentHp = clampInt(d.currentHp, 0, 1_000_000, 0);
+  }
+  if (d.currentStamina && typeof d.currentStamina === 'object') {
+    sanitized.currentStamina = {
+      str: clampInt(d.currentStamina.str, 0, 100_000, 0),
+      agi: clampInt(d.currentStamina.agi, 0, 100_000, 0),
+      vit: clampInt(d.currentStamina.vit, 0, 100_000, 0),
+      end: clampInt(d.currentStamina.end, 0, 100_000, 0),
+    };
+  }
+  if (typeof d.lastVitalsRegenDate === 'string') {
+    const trimmed = d.lastVitalsRegenDate.trim().slice(0, 10);
+    sanitized.lastVitalsRegenDate =
+      trimmed === '' || /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(trimmed) ? trimmed : '';
+  }
+
   return sanitized;
 }
 
@@ -201,6 +219,16 @@ export async function updateHunterProfileFields(
         cleanUpdates[k] = Array.from(
           new Set(v.filter((g): g is string => typeof g === 'string' && g.length > 0 && g.length <= 64))
         ).slice(0, 8);
+      } else if (k === 'level' && typeof v === 'number') {
+        cleanUpdates[k] = clampInt(v, 1, 999, 1);
+      } else if (k === 'stats' && v && typeof v === 'object') {
+        const s = v as Partial<HunterProfile['stats']>;
+        cleanUpdates[k] = {
+          str: clampInt(s.str, 1, 9999, 10),
+          agi: clampInt(s.agi, 1, 9999, 10),
+          vit: clampInt(s.vit, 1, 9999, 10),
+          end: clampInt(s.end, 1, 9999, 10),
+        };
       } else if (k === 'dungeon' && v && typeof v === 'object') {
         cleanUpdates[k] = sanitizeDungeonProgressForFirestore(v as DungeonProgress);
       } else {
@@ -384,6 +412,25 @@ export async function listSavedDungeonGates(hunterId: string): Promise<SavedDung
   }
 }
 
+function mergeUniqueStringLists(
+  first: unknown,
+  second: unknown,
+  maxLen: number
+): string[] {
+  const combined = [
+    ...sanitizeStringList(first, maxLen),
+    ...sanitizeStringList(second, maxLen),
+  ];
+  return Array.from(new Set(combined)).slice(0, maxLen);
+}
+
+export interface PersistentGateProgressPayload {
+  claimedChallengeIds?: string[];
+  discoveredTileIds?: string[];
+  visitedTileIds?: string[];
+  totalChallengeCount?: number;
+}
+
 /**
  * Atomically persists a newly entered Gate (with its immutable random seed) for this user,
  * or returns the existing saved gate if the user has entered it before.
@@ -408,11 +455,15 @@ export async function ensureSavedDungeonGate(
         realmName: gate.realmName.slice(0, 80),
         bossName: gate.bossName.slice(0, 80),
         tileCount: clampInt(gate.tileCount, 1, 25, 8),
+        totalChallengeCount: clampInt(gate.totalChallengeCount, 0, 100, 0),
         cleared: Boolean(gate.cleared),
         clearCount: clampInt(gate.clearCount, 0, 100_000, 0),
         bestTurns: clampInt(gate.bestTurns, 0, 100_000, 0),
         lastEnteredAtIso: gate.lastEnteredAtIso.slice(0, 40),
         lastClearedAtIso: gate.lastClearedAtIso.slice(0, 40),
+        claimedChallengeIds: mergeUniqueStringLists(gate.claimedChallengeIds, [], 100),
+        discoveredTileIds: mergeUniqueStringLists(gate.discoveredTileIds, [], 25),
+        visitedTileIds: mergeUniqueStringLists(gate.visitedTileIds, [], 25),
         activeRun: sanitizeActiveRunForFirestore(gate.activeRun),
       };
       tx.set(ref, {
@@ -431,7 +482,8 @@ export async function updateSavedGateActiveRun(
   hunterId: string,
   gateId: string,
   activeRun: SavedGateActiveRun | null,
-  lastEnteredAtIso?: string
+  lastEnteredAtIso?: string,
+  persistentProgress?: PersistentGateProgressPayload
 ): Promise<void> {
   const path = `hunters/${hunterId}/gates/${gateId}`;
   try {
@@ -442,6 +494,37 @@ export async function updateSavedGateActiveRun(
     if (lastEnteredAtIso !== undefined) {
       payload.lastEnteredAtIso = lastEnteredAtIso.slice(0, 40);
     }
+    if (persistentProgress) {
+      if (Array.isArray(persistentProgress.claimedChallengeIds)) {
+        payload.claimedChallengeIds = mergeUniqueStringLists(
+          persistentProgress.claimedChallengeIds,
+          [],
+          100
+        );
+      }
+      if (Array.isArray(persistentProgress.discoveredTileIds)) {
+        payload.discoveredTileIds = mergeUniqueStringLists(
+          persistentProgress.discoveredTileIds,
+          [],
+          25
+        );
+      }
+      if (Array.isArray(persistentProgress.visitedTileIds)) {
+        payload.visitedTileIds = mergeUniqueStringLists(
+          persistentProgress.visitedTileIds,
+          [],
+          25
+        );
+      }
+      if (typeof persistentProgress.totalChallengeCount === 'number') {
+        payload.totalChallengeCount = clampInt(
+          persistentProgress.totalChallengeCount,
+          0,
+          100,
+          0
+        );
+      }
+    }
     await updateDoc(doc(db, 'hunters', hunterId, 'gates', gateId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -451,12 +534,20 @@ export async function updateSavedGateActiveRun(
 export interface GateRunOutcomeInput {
   depth: number;
   victory: boolean;
+  bankFullGold?: boolean;
   goldCollected: number;
   monstersSlain: number;
   turnsElapsed: number;
   healthPotions: number;
   greaterHealthPotions: number;
   staminaPotions: number;
+  currentHp?: number;
+  currentStamina?: HunterProfile['stats'];
+  lastVitalsRegenDate?: string;
+  claimedChallengeIds?: string[];
+  discoveredTileIds?: string[];
+  visitedTileIds?: string[];
+  totalChallengeCount?: number;
 }
 
 export interface GateCompletionCommitPayloads {
@@ -476,8 +567,9 @@ export interface GateCompletionCommitPayloads {
 /**
  * Pure, deterministic builder for the atomic Firestore transaction that commits a completed
  * (victory, defeat, or retreat) Gate run to both `/hunters/{uid}` and `/hunters/{uid}/gates/{gateId}`.
- * Computes all monotonic counters (`highestGateCleared`, `clearCount`, `bestTurns`, `gold`)
- * directly from live Firestore snapshots so stale client state can never trigger rule rejections.
+ * Computes all monotonic counters (`highestGateCleared`, `clearCount`, `bestTurns`, `gold`) and
+ * unions account-bound `claimedChallengeIds`, `discoveredTileIds`, and `visitedTileIds` directly
+ * from live Firestore snapshots so completed challenges and one-time rewards are never lost.
  */
 export function buildGateCompletionCommitPayloads(params: {
   liveHunterDungeon: Partial<DungeonProgress> | null | undefined;
@@ -515,7 +607,8 @@ export function buildGateCompletionCommitPayloads(params: {
   const baseRuns = clampInt(mergedBase.totalRuns, 0, 1_000_000, 0);
 
   const rawGold = Math.max(0, Math.round(runOutcome.goldCollected || 0));
-  const earnedGold = runOutcome.victory ? rawGold : Math.floor(rawGold * 0.5);
+  const earnedGold =
+    runOutcome.victory || runOutcome.bankFullGold ? rawGold : Math.floor(rawGold * 0.5);
   const slain = Math.max(0, Math.round(runOutcome.monstersSlain || 0));
 
   const nextDungeon = sanitizeDungeonProgressForFirestore({
@@ -527,7 +620,46 @@ export function buildGateCompletionCommitPayloads(params: {
     healthPotions: clampInt(runOutcome.healthPotions, 0, 999, 0),
     greaterHealthPotions: clampInt(runOutcome.greaterHealthPotions, 0, 999, 0),
     staminaPotions: clampInt(runOutcome.staminaPotions, 0, 999, 0),
+    ...(typeof runOutcome.currentHp === 'number'
+      ? { currentHp: clampInt(runOutcome.currentHp, 0, 1_000_000, 0) }
+      : {}),
+    ...(runOutcome.currentStamina ? { currentStamina: runOutcome.currentStamina } : {}),
+    ...(typeof runOutcome.lastVitalsRegenDate === 'string'
+      ? { lastVitalsRegenDate: runOutcome.lastVitalsRegenDate }
+      : {}),
   });
+
+  const hasPersistentPayload =
+    Array.isArray(runOutcome.claimedChallengeIds) ||
+    Array.isArray(runOutcome.discoveredTileIds) ||
+    Array.isArray(runOutcome.visitedTileIds) ||
+    typeof runOutcome.totalChallengeCount === 'number';
+
+  const mergedClaimedIds = mergeUniqueStringLists(
+    liveGate?.claimedChallengeIds ?? fallbackGateRecord.claimedChallengeIds,
+    runOutcome.claimedChallengeIds,
+    100
+  );
+  const mergedDiscoveredIds = mergeUniqueStringLists(
+    liveGate?.discoveredTileIds ?? fallbackGateRecord.discoveredTileIds,
+    runOutcome.discoveredTileIds,
+    25
+  );
+  const mergedVisitedIds = mergeUniqueStringLists(
+    liveGate?.visitedTileIds ?? fallbackGateRecord.visitedTileIds,
+    runOutcome.visitedTileIds,
+    25
+  );
+  const mergedTotalChallenges = clampInt(
+    Math.max(
+      liveGate?.totalChallengeCount ?? 0,
+      fallbackGateRecord.totalChallengeCount ?? 0,
+      runOutcome.totalChallengeCount ?? 0
+    ),
+    0,
+    100,
+    0
+  );
 
   if (!liveGate) {
     const cleanNewGate: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'> = {
@@ -539,11 +671,15 @@ export function buildGateCompletionCommitPayloads(params: {
       realmName: fallbackGateRecord.realmName.slice(0, 80) || `Gate ${safeDepth}`,
       bossName: fallbackGateRecord.bossName.slice(0, 80) || 'Gate Boss',
       tileCount: clampInt(fallbackGateRecord.tileCount, 1, 25, 8),
+      totalChallengeCount: mergedTotalChallenges,
       cleared: Boolean(runOutcome.victory),
       clearCount: runOutcome.victory ? 1 : 0,
       bestTurns: runOutcome.victory ? safeTurns : 0,
       lastEnteredAtIso: (fallbackGateRecord.lastEnteredAtIso || safeNowIso).slice(0, 40),
       lastClearedAtIso: runOutcome.victory ? safeNowIso : '',
+      claimedChallengeIds: mergedClaimedIds,
+      discoveredTileIds: mergedDiscoveredIds,
+      visitedTileIds: mergedVisitedIds,
       activeRun: null,
     };
     return {
@@ -556,25 +692,35 @@ export function buildGateCompletionCommitPayloads(params: {
     };
   }
 
+  const persistentUpdateFields: Record<string, unknown> = hasPersistentPayload
+    ? {
+        claimedChallengeIds: mergedClaimedIds,
+        discoveredTileIds: mergedDiscoveredIds,
+        visitedTileIds: mergedVisitedIds,
+        totalChallengeCount: mergedTotalChallenges,
+      }
+    : {};
+
   if (runOutcome.victory) {
     const liveClearCount = clampInt(liveGate.clearCount, 0, 99_999, 0);
     const nextClearCount = Math.max(1, liveClearCount + 1);
     const liveBestTurns = clampInt(liveGate.bestTurns, 0, 100_000, 0);
     const nextBestTurns = liveBestTurns > 0 ? Math.min(liveBestTurns, safeTurns) : safeTurns;
 
-    const updateFields = {
+    const updateFields: Record<string, unknown> = {
       cleared: true,
       clearCount: nextClearCount,
       bestTurns: nextBestTurns,
       lastClearedAtIso: safeNowIso,
       activeRun: null,
+      ...persistentUpdateFields,
     };
     return {
       nextDungeon,
       committedGate: {
         ...liveGate,
         ...updateFields,
-      },
+      } as SavedDungeonGate,
       gateWrite: {
         mode: 'update',
         updateFields,
@@ -582,17 +728,20 @@ export function buildGateCompletionCommitPayloads(params: {
     };
   }
 
+  const nonVictoryUpdateFields: Record<string, unknown> = {
+    activeRun: null,
+    ...persistentUpdateFields,
+  };
+
   return {
     nextDungeon,
     committedGate: {
       ...liveGate,
-      activeRun: null,
-    },
+      ...nonVictoryUpdateFields,
+    } as SavedDungeonGate,
     gateWrite: {
       mode: 'update',
-      updateFields: {
-        activeRun: null,
-      },
+      updateFields: nonVictoryUpdateFields,
     },
   };
 }

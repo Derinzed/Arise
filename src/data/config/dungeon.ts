@@ -1,4 +1,4 @@
-import type { DungeonShopItem, HunterRank } from '../../types/arise';
+import type { DungeonShopItem, DungeonThemeId, HunterRank } from '../../types/arise';
 
 export const DUNGEON_SHOP_ITEMS: DungeonShopItem[] = [
   {
@@ -89,12 +89,17 @@ export const SHOP_ITEM_BY_ID: Record<string, DungeonShopItem> = Object.fromEntri
 );
 
 export interface GateTheme {
+  id: DungeonThemeId;
   minDepth: number;
   rank: HunterRank;
   realmName: string;
   accentHex: string;
   floorHex: string;
   wallHex: string;
+  stoneHex: string;
+  corridorHex: string;
+  torchHex: string;
+  fogHex: string;
   enemies: Array<{
     name: string;
     glyph: string;
@@ -115,12 +120,17 @@ export interface GateTheme {
 
 export const GATE_THEMES: GateTheme[] = [
   {
+    id: 'subway',
     minDepth: 1,
     rank: 'E',
     realmName: 'Cobalt Subway Gate',
     accentHex: '#38BDF8',
     floorHex: '#0B162C',
     wallHex: '#172542',
+    stoneHex: '#1E3153',
+    corridorHex: '#132441',
+    torchHex: '#38BDF8',
+    fogHex: '#060C19',
     enemies: [
       { name: 'Gate Goblin', glyph: 'G', hpMul: 0.9, atkMul: 0.9, defMul: 0.85, goldBase: 14 },
       { name: 'Steel-Fanged Lycan', glyph: 'L', hpMul: 1.05, atkMul: 1.05, defMul: 0.95, goldBase: 18 },
@@ -136,12 +146,17 @@ export const GATE_THEMES: GateTheme[] = [
     },
   },
   {
+    id: 'spider',
     minDepth: 4,
     rank: 'D',
     realmName: 'Sunken Spider Den',
     accentHex: '#22D3EE',
     floorHex: '#0A192A',
     wallHex: '#152A44',
+    stoneHex: '#18384E',
+    corridorHex: '#0E2436',
+    torchHex: '#2DD4BF',
+    fogHex: '#050E18',
     enemies: [
       { name: 'Arachnid Stalker', glyph: 'S', hpMul: 1.0, atkMul: 1.1, defMul: 1.0, goldBase: 26 },
       { name: 'Stone Gargoyle', glyph: 'K', hpMul: 1.2, atkMul: 1.0, defMul: 1.25, goldBase: 30 },
@@ -157,12 +172,17 @@ export const GATE_THEMES: GateTheme[] = [
     },
   },
   {
+    id: 'frost',
     minDepth: 8,
     rank: 'C',
     realmName: 'Frozen Ice Elf Forest',
     accentHex: '#60A5FA',
     floorHex: '#0B1730',
     wallHex: '#1A2D54',
+    stoneHex: '#233D6E',
+    corridorHex: '#13264B',
+    torchHex: '#93C5FD',
+    fogHex: '#070E20',
     enemies: [
       { name: 'Ice Bear', glyph: 'U', hpMul: 1.25, atkMul: 1.1, defMul: 1.15, goldBase: 44 },
       { name: 'Frost Elf Archer', glyph: 'E', hpMul: 0.95, atkMul: 1.25, defMul: 1.0, goldBase: 48 },
@@ -178,12 +198,17 @@ export const GATE_THEMES: GateTheme[] = [
     },
   },
   {
+    id: 'citadel',
     minDepth: 12,
     rank: 'B',
     realmName: 'Crimson Knight Citadel',
-    accentHex: '#818CF8',
-    floorHex: '#11142D',
-    wallHex: '#232754',
+    accentHex: '#FB7185',
+    floorHex: '#171124',
+    wallHex: '#2C1B3A',
+    stoneHex: '#3A2347',
+    corridorHex: '#231630',
+    torchHex: '#F43F5E',
+    fogHex: '#0D0917',
     enemies: [
       { name: 'Armored Sentinel', glyph: 'A', hpMul: 1.25, atkMul: 1.15, defMul: 1.35, goldBase: 68 },
       { name: 'Cursed Mage', glyph: 'M', hpMul: 0.95, atkMul: 1.35, defMul: 1.0, goldBase: 72 },
@@ -199,12 +224,17 @@ export const GATE_THEMES: GateTheme[] = [
     },
   },
   {
+    id: 'fortress',
     minDepth: 17,
     rank: 'A',
     realmName: 'High Orc War Fortress',
-    accentHex: '#A855F7',
-    floorHex: '#14112B',
-    wallHex: '#291F4F',
+    accentHex: '#F97316',
+    floorHex: '#1A1214',
+    wallHex: '#361E1C',
+    stoneHex: '#462621',
+    corridorHex: '#2B1816',
+    torchHex: '#FB923C',
+    fogHex: '#110A0B',
     enemies: [
       { name: 'High Orc Warrior', glyph: 'O', hpMul: 1.3, atkMul: 1.25, defMul: 1.25, goldBase: 105 },
       { name: 'Orc Blood Shaman', glyph: 'H', hpMul: 1.05, atkMul: 1.4, defMul: 1.1, goldBase: 112 },
@@ -220,12 +250,17 @@ export const GATE_THEMES: GateTheme[] = [
     },
   },
   {
+    id: 'abyss',
     minDepth: 23,
     rank: 'S',
     realmName: 'Jeju Abyssal Rift',
-    accentHex: '#F43F5E',
-    floorHex: '#190E22',
-    wallHex: '#331A3D',
+    accentHex: '#C084FC',
+    floorHex: '#150C22',
+    wallHex: '#2D1644',
+    stoneHex: '#3B1E59',
+    corridorHex: '#211134',
+    torchHex: '#E879F9',
+    fogHex: '#0B0514',
     enemies: [
       { name: 'Abyssal Ant Soldier', glyph: 'N', hpMul: 1.35, atkMul: 1.35, defMul: 1.35, goldBase: 165 },
       { name: 'Rift Naga Guard', glyph: 'V', hpMul: 1.3, atkMul: 1.4, defMul: 1.3, goldBase: 175 },

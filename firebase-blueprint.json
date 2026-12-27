@@ -189,7 +189,8 @@
           "type": "object"
         },
         "dungeon": {
-          "type": "object"
+          "type": "object",
+          "description": "Account-wide dungeon progression including gold, potions, equipped abilities/store gear, shared currentHp, shared 4-attribute currentStamina, and lastVitalsRegenDate for daily 00:00 100% recovery."
         },
         "createdAt": {
           "type": "string",
@@ -348,6 +349,9 @@
         "tileCount": {
           "type": "number"
         },
+        "totalChallengeCount": {
+          "type": "number"
+        },
         "cleared": {
           "type": "boolean"
         },
@@ -364,6 +368,18 @@
         "lastClearedAtIso": {
           "type": "string",
           "maxLength": 40
+        },
+        "claimedChallengeIds": {
+          "type": "array",
+          "description": "Account-bound IDs of one-time challenges permanently cleared inside this Gate."
+        },
+        "discoveredTileIds": {
+          "type": "array",
+          "description": "Account-bound IDs of revealed room tiles inside this Gate."
+        },
+        "visitedTileIds": {
+          "type": "array",
+          "description": "Account-bound IDs of visited room tiles inside this Gate."
         },
         "activeRun": {
           "type": "object"

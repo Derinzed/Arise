@@ -145,6 +145,9 @@ export interface DungeonProgress {
   equippedAccessoryId: string;
   equippedExplorationAbilityIds?: string[];
   equippedCombatAbilityIds?: string[];
+  currentHp?: number;
+  currentStamina?: HunterStats;
+  lastVitalsRegenDate?: string;
 }
 
 export interface SavedGateTileSnapshot {
@@ -170,6 +173,8 @@ export interface SavedGateActiveRun {
   tiles: SavedGateTileSnapshot[];
 }
 
+export type DungeonThemeId = 'subway' | 'spider' | 'frost' | 'citadel' | 'fortress' | 'abyss';
+
 export interface SavedDungeonGate {
   id: string;
   hunterId: string;
@@ -179,11 +184,15 @@ export interface SavedDungeonGate {
   realmName: string;
   bossName: string;
   tileCount: number;
+  totalChallengeCount?: number;
   cleared: boolean;
   clearCount: number;
   bestTurns: number;
   lastEnteredAtIso: string;
   lastClearedAtIso: string;
+  claimedChallengeIds?: string[];
+  discoveredTileIds?: string[];
+  visitedTileIds?: string[];
   activeRun: SavedGateActiveRun | null;
   createdAt?: unknown;
   updatedAt?: unknown;

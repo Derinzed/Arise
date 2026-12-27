@@ -1,25 +1,29 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  BookmarkCheck,
+  Backpack,
   CheckCircle2,
   Coins,
   Compass,
+  Crosshair,
   Crown,
+  Flame,
   FlaskConical,
+  Footprints,
   Heart,
   Lock,
-  Package,
+  LogOut,
+  Map as MapIcon,
   PauseCircle,
   RefreshCw,
-  RotateCcw,
   Shield,
   ShoppingBag,
   Skull,
   Sparkles,
+  Sword,
   Swords,
+  Target,
   Trophy,
-  Unlock,
   Volume2,
   VolumeX,
   Wind,
@@ -31,7 +35,6 @@ import {
   type DungeonAbility,
   EXPLORATION_ABILITIES,
   resolveEquippedAbilities,
-  STAT_LABELS,
 } from '../data/config/abilities';
 import { DUNGEON_SHOP_ITEMS, getGateThemeForDepth } from '../data/config/dungeon';
 import { getRankForLevel } from '../data/config/progression';
@@ -41,7 +44,6 @@ import { playDungeonSound } from '../lib/dungeonAudio';
 import {
   attemptExplorationChallenge,
   canLeaveCurrentTile,
-  canMoveToTile,
   computePlayerCombatStats,
   createSavedGateRecord,
   type DungeonEventType,
@@ -51,6 +53,7 @@ import {
   estimateExplorationChance,
   executeCombatAbilityTurn,
   executeCombatCatchBreath,
+  extractPersistentGateProgress,
   extractSavedGateActiveRun,
   generateDungeonRun,
   getActiveCombatChallenge,
@@ -58,13 +61,14 @@ import {
   getCurrentTile,
   getNormalizedDungeonProgress,
   isAnyStaminaBelowMax,
-  isTileCleared,
   moveToAdjacentTile,
+  type PersistentGateProgressSnapshot,
   purchaseDungeonShopItem,
+  resolveAccountDungeonVitals,
   restInDungeonChamber,
   startTileCombat,
-  type TileChallenge,
   useDungeonPotion,
+  useHubDungeonPotion,
 } from '../lib/dungeonEngine';
 import type {
   DungeonProgress,
@@ -73,11 +77,17 @@ import type {
   SavedDungeonGate,
   SavedGateActiveRun,
 } from '../types/arise';
+import { DungeonMapBoard } from './DungeonMapBoard';
+import {
+  getDungeonThemeVisual,
+  getDungeonThemeVisualForDepth,
+} from './dungeonThemeArt';
 import { HunterAvatar } from './HunterAvatar';
 
 interface Props {
   profile: HunterProfile;
   savedGates: Record<number, SavedDungeonGate>;
+  todayDateKey: string;
   busy: boolean;
   onSaveDungeonProgress: (next: DungeonProgress, toastMessage?: string) => Promise<void>;
   onEnsureSavedGate: (
@@ -86,7 +96,8 @@ interface Props {
   onSaveGateActiveRun: (
     depth: number,
     activeRun: SavedGateActiveRun | null,
-    lastEnteredAtIso?: string
+    lastEnteredAtIso?: string,
+    persistentProgress?: PersistentGateProgressSnapshot
   ) => Promise<void>;
   onCompleteGateRun: (params: {
     fallbackDungeon: DungeonProgress;
@@ -102,6 +113,56 @@ type RunSaveState = 'idle' | 'saving' | 'saved' | 'error';
 
 const STAT_ORDER: AbilityStat[] = ['str', 'agi', 'vit', 'end'];
 
+const STAT_VISUAL: Record<
+  AbilityStat,
+  {
+    abbr: string;
+    color: string;
+    barClass: string;
+    textClass: string;
+    bgClass: string;
+    borderClass: string;
+    Icon: React.FC<{ className?: string }>;
+  }
+> = {
+  str: {
+    abbr: 'STR',
+    color: '#FB7185',
+    barClass: 'bg-rose-500',
+    textClass: 'text-rose-300',
+    bgClass: 'bg-rose-500/15',
+    borderClass: 'border-rose-500/35',
+    Icon: Sword,
+  },
+  agi: {
+    abbr: 'AGI',
+    color: '#38BDF8',
+    barClass: 'bg-sky-400',
+    textClass: 'text-sky-300',
+    bgClass: 'bg-sky-500/15',
+    borderClass: 'border-sky-500/35',
+    Icon: Wind,
+  },
+  vit: {
+    abbr: 'VIT',
+    color: '#34D399',
+    barClass: 'bg-emerald-400',
+    textClass: 'text-emerald-300',
+    bgClass: 'bg-emerald-500/15',
+    borderClass: 'border-emerald-500/35',
+    Icon: Shield,
+  },
+  end: {
+    abbr: 'END',
+    color: '#FBBF24',
+    barClass: 'bg-amber-400',
+    textClass: 'text-amber-300',
+    bgClass: 'bg-amber-500/15',
+    borderClass: 'border-amber-500/35',
+    Icon: Zap,
+  },
+};
+
 function getStatBonusEntries(
   bonus?: Partial<HunterStats>
 ): Array<{ key: AbilityStat; value: number }> {
@@ -112,34 +173,137 @@ function getStatBonusEntries(
   }));
 }
 
-function summarizeCombatAbility(ab: DungeonAbility): string {
-  const parts: string[] = [];
-  if (ab.damageMultiplier) parts.push(`${ab.damageMultiplier.toFixed(2).replace(/\.00$/, '')}x DMG`);
-  if (ab.armorPierce) parts.push(`${Math.round(ab.armorPierce * 100)}% Pierce`);
-  if (ab.critBonus) parts.push(`+${Math.round(ab.critBonus * 100)}% Crit`);
-  if (ab.damageReduction) parts.push(`${Math.round(ab.damageReduction * 100)}% Guard`);
-  if (ab.dodgeBonus) parts.push(`+${Math.round(ab.dodgeBonus * 100)}% Dodge`);
-  if (ab.healPercent) parts.push(`+${Math.round(ab.healPercent * 100)}% HP`);
-  if (ab.staminaRestore) parts.push(`+${ab.staminaRestore} STR/AGI/VIT STA`);
-  if (ab.weakenEnemyPercent) parts.push(`-${Math.round(ab.weakenEnemyPercent * 100)}% Enemy ATK`);
-  return parts.join(' · ');
+interface EffectBadge {
+  icon: 'dmg' | 'crit' | 'guard' | 'dodge' | 'heal' | 'sta' | 'gold' | 'scout' | 'power' | 'pierce';
+  label: string;
+  colorClass: string;
 }
 
-function summarizeExplorationAbility(ab: DungeonAbility): string {
-  const parts: string[] = [];
-  if (ab.checkPowerMultiplier) {
-    parts.push(`${ab.checkPowerMultiplier.toFixed(2).replace(/\.00$/, '')}x Power`);
+function getCombatAbilityEffects(ab: DungeonAbility): EffectBadge[] {
+  const out: EffectBadge[] = [];
+  if (ab.damageMultiplier) {
+    out.push({
+      icon: 'dmg',
+      label: `${ab.damageMultiplier.toFixed(2).replace(/\.00$/, '')}x`,
+      colorClass: 'text-rose-300',
+    });
   }
-  if (ab.bonusGoldOnSuccess) parts.push(`+${ab.bonusGoldOnSuccess}g Bonus`);
-  if (ab.healPercentOnSuccess) parts.push(`+${Math.round(ab.healPercentOnSuccess * 100)}% HP`);
-  if (ab.staminaGainOnSuccess) parts.push(`+${ab.staminaGainOnSuccess} STR/AGI/VIT STA`);
-  if (ab.revealBonus) parts.push('Scouts Tile');
-  return parts.join(' · ');
+  if (ab.armorPierce) {
+    out.push({
+      icon: 'pierce',
+      label: `${Math.round(ab.armorPierce * 100)}%`,
+      colorClass: 'text-orange-300',
+    });
+  }
+  if (ab.critBonus) {
+    out.push({
+      icon: 'crit',
+      label: `+${Math.round(ab.critBonus * 100)}%`,
+      colorClass: 'text-sky-300',
+    });
+  }
+  if (ab.damageReduction) {
+    out.push({
+      icon: 'guard',
+      label: `${Math.round(ab.damageReduction * 100)}%`,
+      colorClass: 'text-emerald-300',
+    });
+  }
+  if (ab.dodgeBonus) {
+    out.push({
+      icon: 'dodge',
+      label: `+${Math.round(ab.dodgeBonus * 100)}%`,
+      colorClass: 'text-cyan-300',
+    });
+  }
+  if (ab.healPercent) {
+    out.push({
+      icon: 'heal',
+      label: `+${Math.round(ab.healPercent * 100)}%`,
+      colorClass: 'text-rose-300',
+    });
+  }
+  if (ab.staminaRestore) {
+    out.push({
+      icon: 'sta',
+      label: `+${ab.staminaRestore}`,
+      colorClass: 'text-amber-300',
+    });
+  }
+  return out.slice(0, 3);
 }
+
+function getExplorationAbilityEffects(ab: DungeonAbility): EffectBadge[] {
+  const out: EffectBadge[] = [];
+  if (ab.checkPowerMultiplier) {
+    out.push({
+      icon: 'power',
+      label: `${ab.checkPowerMultiplier.toFixed(2).replace(/\.00$/, '')}x`,
+      colorClass: 'text-sky-300',
+    });
+  }
+  if (ab.bonusGoldOnSuccess) {
+    out.push({
+      icon: 'gold',
+      label: `+${ab.bonusGoldOnSuccess}`,
+      colorClass: 'text-amber-300',
+    });
+  }
+  if (ab.healPercentOnSuccess) {
+    out.push({
+      icon: 'heal',
+      label: `+${Math.round(ab.healPercentOnSuccess * 100)}%`,
+      colorClass: 'text-rose-300',
+    });
+  }
+  if (ab.staminaGainOnSuccess) {
+    out.push({
+      icon: 'sta',
+      label: `+${ab.staminaGainOnSuccess}`,
+      colorClass: 'text-amber-300',
+    });
+  }
+  if (ab.revealBonus) {
+    out.push({
+      icon: 'scout',
+      label: '+1',
+      colorClass: 'text-cyan-300',
+    });
+  }
+  return out.slice(0, 3);
+}
+
+const EffectBadgeChip: React.FC<{ badge: EffectBadge }> = ({ badge }) => {
+  const IconComp =
+    badge.icon === 'dmg' || badge.icon === 'power'
+      ? Swords
+      : badge.icon === 'pierce'
+        ? Flame
+        : badge.icon === 'crit'
+          ? Crosshair
+          : badge.icon === 'guard'
+            ? Shield
+            : badge.icon === 'dodge'
+              ? Wind
+              : badge.icon === 'heal'
+                ? Heart
+                : badge.icon === 'sta'
+                  ? Zap
+                  : badge.icon === 'gold'
+                    ? Coins
+                    : MapIcon;
+  return (
+    <span className={`inline-flex items-center gap-0.5 text-[11px] font-semibold tabular-nums ${badge.colorClass}`}>
+      <IconComp className="h-3 w-3 shrink-0" />
+      <span>{badge.label}</span>
+    </span>
+  );
+};
 
 export const DungeonView: React.FC<Props> = ({
   profile,
   savedGates,
+  todayDateKey,
   busy,
   onSaveDungeonProgress,
   onEnsureSavedGate,
@@ -149,6 +313,10 @@ export const DungeonView: React.FC<Props> = ({
 }) => {
   const dungeon = useMemo(() => getNormalizedDungeonProgress(profile), [profile]);
   const combatStats = useMemo(() => computePlayerCombatStats(profile), [profile]);
+  const accountVitals = useMemo(
+    () => resolveAccountDungeonVitals(profile, todayDateKey),
+    [profile, todayDateKey]
+  );
   const hunterRank = getRankForLevel(profile.level);
 
   const equippedExploration = useMemo(
@@ -177,6 +345,30 @@ export const DungeonView: React.FC<Props> = ({
   const runSessionIdRef = useRef<number>(0);
   const autoSaveTimerRef = useRef<number | null>(null);
   const autoSaveInFlightRef = useRef<Promise<void> | null>(null);
+  const lastActiveDateKeyRef = useRef<string>(todayDateKey);
+
+  // Live 00:00 morning vitals recovery while inside a Gate
+  useEffect(() => {
+    if (lastActiveDateKeyRef.current === todayDateKey) return;
+    lastActiveDateKeyRef.current = todayDateKey;
+    setActiveRun((prev) => {
+      if (!prev || prev.status !== 'exploring') return prev;
+      return {
+        ...prev,
+        playerHp: prev.playerMaxHp,
+        playerStamina: { ...prev.playerMaxStamina },
+        log: [
+          {
+            id: prev.nextLogId,
+            tone: 'heal',
+            text: '00:00 Dawn Recovery: 100% HP & Stamina restored.',
+          },
+          ...prev.log.slice(0, 18),
+        ],
+        nextLogId: prev.nextLogId + 1,
+      };
+    });
+  }, [todayDateKey]);
 
   const cancelAndFlushAutoSave = useCallback(async (invalidateSession: boolean) => {
     if (autoSaveTimerRef.current !== null) {
@@ -190,7 +382,7 @@ export const DungeonView: React.FC<Props> = ({
       try {
         await autoSaveInFlightRef.current;
       } catch {
-        // Background snapshot save errors are non-fatal before terminal commit
+        // Non-fatal before terminal commit
       }
     }
   }, []);
@@ -227,9 +419,9 @@ export const DungeonView: React.FC<Props> = ({
     setSelectedChallengeId(nextUncleared?.id ?? null);
   }, [activeRun, selectedChallengeId]);
 
-  // Persist run outcome atomically to Firestore with explicit saving/saved/retry status
   const commitRunOutcome = useCallback(
     async (runToCommit: DungeonRunState) => {
+      const persistent = extractPersistentGateProgress(runToCommit);
       const earned =
         runToCommit.status === 'victory'
           ? runToCommit.goldCollected
@@ -238,7 +430,7 @@ export const DungeonView: React.FC<Props> = ({
       const msg =
         runToCommit.status === 'victory'
           ? `Gate ${runToCommit.depth} cleared! +${earned} Gold saved.`
-          : `Recalled from Gate ${runToCommit.depth}. Recovered +${earned} Gold.`;
+          : `Recalled from Gate ${runToCommit.depth}. +${earned} Gold banked.`;
 
       setRunSaveState('saving');
       setRunSaveError('');
@@ -255,6 +447,10 @@ export const DungeonView: React.FC<Props> = ({
             healthPotions: runToCommit.healthPotions,
             greaterHealthPotions: runToCommit.greaterHealthPotions,
             staminaPotions: runToCommit.staminaPotions,
+            currentHp: runToCommit.playerHp,
+            currentStamina: { ...runToCommit.playerStamina },
+            lastVitalsRegenDate: todayDateKey,
+            ...persistent,
           },
           fallbackGateRecord: createSavedGateRecord(profile.uid, runToCommit, false),
           toastMessage: msg,
@@ -273,7 +469,7 @@ export const DungeonView: React.FC<Props> = ({
         );
       }
     },
-    [cancelAndFlushAutoSave, dungeon, onCompleteGateRun, profile.uid]
+    [cancelAndFlushAutoSave, dungeon, onCompleteGateRun, profile.uid, todayDateKey]
   );
 
   useEffect(() => {
@@ -283,7 +479,7 @@ export const DungeonView: React.FC<Props> = ({
     void commitRunOutcome(activeRun);
   }, [activeRun, commitRunOutcome]);
 
-  // Debounced auto-save of in-gate snapshot so players can resume if they leave or reload
+  // Debounced auto-save of in-gate snapshot + permanent account-bound progress
   useEffect(() => {
     if (!activeRun || activeRun.status !== 'exploring') {
       if (autoSaveTimerRef.current !== null) {
@@ -298,12 +494,13 @@ export const DungeonView: React.FC<Props> = ({
     const depth = activeRun.depth;
     const turns = activeRun.turnsElapsed;
     const snapshot = extractSavedGateActiveRun(activeRun);
+    const persistent = extractPersistentGateProgress(activeRun);
 
     const timer = window.setTimeout(() => {
       autoSaveTimerRef.current = null;
       if (sessionId !== runSessionIdRef.current) return;
       lastSavedTurnsRef.current = turns;
-      const savePromise = onSaveGateActiveRun(depth, snapshot)
+      const savePromise = onSaveGateActiveRun(depth, snapshot, undefined, persistent)
         .catch((err) => {
           console.warn('Background gate snapshot save failed:', err);
         })
@@ -313,7 +510,7 @@ export const DungeonView: React.FC<Props> = ({
           }
         });
       autoSaveInFlightRef.current = savePromise;
-    }, 1500);
+    }, 1400);
     autoSaveTimerRef.current = timer;
 
     return () => {
@@ -348,8 +545,12 @@ export const DungeonView: React.FC<Props> = ({
   );
 
   const startGateRun = useCallback(
-    async (depthToRun: number, mode: 'enter' | 'resume' | 'restart' = 'enter') => {
+    async (depthToRun: number, mode: 'enter' | 'resume' = 'enter') => {
       if (enteringGate) return;
+      if (accountVitals.hp <= 0) {
+        setHubNotice('0 HP — Drink a Health Potion or wait for 00:00 full recovery.');
+        return;
+      }
       setEnteringGate(true);
       setHubNotice('');
       await cancelAndFlushAutoSave(true);
@@ -365,31 +566,45 @@ export const DungeonView: React.FC<Props> = ({
           if (mode === 'resume' && existingGate.activeRun) {
             run = generateDungeonRun(profile, depthToRun, {
               seed: existingGate.seed,
+              persistentGate: existingGate,
               savedRun: existingGate.activeRun,
+              todayDateKey,
             });
           } else {
+            // Re-entering a saved (or already-cleared) Gate always preserves permanent account progress!
             run = generateDungeonRun(profile, depthToRun, {
               seed: existingGate.seed,
+              persistentGate: existingGate,
+              todayDateKey,
             });
             const freshSnap = extractSavedGateActiveRun(run);
-            await onSaveGateActiveRun(depthToRun, freshSnap, new Date().toISOString());
+            const persistent = extractPersistentGateProgress(run);
+            await onSaveGateActiveRun(
+              depthToRun,
+              freshSnap,
+              new Date().toISOString(),
+              persistent
+            );
           }
         } else {
-          // First time entering this gate: generate random layout and persist its immutable seed per user
-          const candidateRun = generateDungeonRun(profile, depthToRun);
+          // First time entering this Gate: persist its immutable random seed & initial progress per user
+          const candidateRun = generateDungeonRun(profile, depthToRun, { todayDateKey });
           const record = createSavedGateRecord(profile.uid, candidateRun, true);
           const authoritativeGate = await onEnsureSavedGate(record);
 
           if (authoritativeGate.seed !== candidateRun.seed) {
             run = generateDungeonRun(profile, depthToRun, {
               seed: authoritativeGate.seed,
+              persistentGate: authoritativeGate,
               savedRun: mode === 'resume' ? authoritativeGate.activeRun : null,
+              todayDateKey,
             });
             if (mode !== 'resume') {
               await onSaveGateActiveRun(
                 depthToRun,
                 extractSavedGateActiveRun(run),
-                new Date().toISOString()
+                new Date().toISOString(),
+                extractPersistentGateProgress(run)
               );
             }
           } else {
@@ -405,17 +620,19 @@ export const DungeonView: React.FC<Props> = ({
         playDungeonSound('step', muted);
       } catch (err) {
         setHubNotice(
-          `Could not initialize saved gate: ${formatFirestoreUserError(err, 'Please try again.')}`
+          `Could not enter Gate: ${formatFirestoreUserError(err, 'Please try again.')}`
         );
       } finally {
         setEnteringGate(false);
       }
     },
     [
+      accountVitals.hp,
       cancelAndFlushAutoSave,
       enteringGate,
       savedGates,
       profile,
+      todayDateKey,
       muted,
       onEnsureSavedGate,
       onSaveGateActiveRun,
@@ -505,21 +722,26 @@ export const DungeonView: React.FC<Props> = ({
     try {
       await cancelAndFlushAutoSave(true);
       const snapshot = extractSavedGateActiveRun(activeRun);
-      await onSaveGateActiveRun(activeRun.depth, snapshot);
-      setHubNotice(`Gate ${activeRun.depth} progress saved. Resume anytime from the Gate Hub.`);
+      const persistent = extractPersistentGateProgress(activeRun);
+      await onSaveGateActiveRun(activeRun.depth, snapshot, undefined, persistent);
+      setHubNotice(`Gate ${activeRun.depth} progress saved.`);
       setActiveRun(null);
     } catch (err) {
       setHubNotice(
-        `Failed to pause & save gate: ${formatFirestoreUserError(err, 'Failed to save gate.')}`
+        `Failed to save: ${formatFirestoreUserError(err, 'Please try again.')}`
       );
     }
   }, [activeRun, cancelAndFlushAutoSave, onSaveGateActiveRun]);
 
-  const handleRetreat = useCallback(async () => {
+  const handleRetreatOrBank = useCallback(async () => {
     if (!activeRun) return;
     if (activeRun.status === 'exploring' && !committedRunRef.current) {
       committedRunRef.current = true;
-      const keptGold = Math.floor(activeRun.goldCollected * 0.5);
+      const persistent = extractPersistentGateProgress(activeRun);
+      const isClearedRevisit = activeRun.alreadyCleared;
+      const keptGold = isClearedRevisit
+        ? activeRun.goldCollected
+        : Math.floor(activeRun.goldCollected * 0.5);
       try {
         await cancelAndFlushAutoSave(true);
         await onCompleteGateRun({
@@ -527,29 +749,38 @@ export const DungeonView: React.FC<Props> = ({
           runOutcome: {
             depth: activeRun.depth,
             victory: false,
+            bankFullGold: isClearedRevisit,
             goldCollected: activeRun.goldCollected,
             monstersSlain: activeRun.monstersSlain,
             turnsElapsed: activeRun.turnsElapsed,
             healthPotions: activeRun.healthPotions,
             greaterHealthPotions: activeRun.greaterHealthPotions,
             staminaPotions: activeRun.staminaPotions,
+            currentHp: activeRun.playerHp,
+            currentStamina: { ...activeRun.playerStamina },
+            lastVitalsRegenDate: todayDateKey,
+            ...persistent,
           },
           fallbackGateRecord: createSavedGateRecord(profile.uid, activeRun, false),
           toastMessage:
-            keptGold > 0 ? `Retreated safely with +${keptGold} Gold.` : 'Retreated from the Gate.',
+            keptGold > 0
+              ? isClearedRevisit
+                ? `Banked +${keptGold} Gold from Gate ${activeRun.depth}.`
+                : `Recalled with +${keptGold} Gold.`
+              : `Left Gate ${activeRun.depth}. Progress saved.`,
         });
       } catch (err) {
         committedRunRef.current = false;
         setHubNotice(
-          `Could not save retreat: ${formatFirestoreUserError(err, 'Please try again.')}`
+          `Could not save exit: ${formatFirestoreUserError(err, 'Please try again.')}`
         );
         return;
       }
     }
     setActiveRun(null);
-  }, [activeRun, cancelAndFlushAutoSave, dungeon, onCompleteGateRun, profile.uid]);
+  }, [activeRun, cancelAndFlushAutoSave, dungeon, onCompleteGateRun, profile.uid, todayDateKey]);
 
-  // Keyboard shortcuts during active run (1-4 for active 4 abilities, 5 for Catch Breath, WASD/Arrows to travel tiles)
+  // Keyboard shortcuts during active run (1-4 abilities, 5 Catch Breath, WASD/Arrows movement)
   useEffect(() => {
     if (!activeRun || activeRun.status !== 'exploring') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -579,19 +810,24 @@ export const DungeonView: React.FC<Props> = ({
       }
 
       if (activeRun.activeCombatChallengeId) return;
-
-      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
+      const moveMap: Record<string, [number, number]> = {
+        ArrowUp: [0, -1],
+        w: [0, -1],
+        W: [0, -1],
+        ArrowDown: [0, 1],
+        s: [0, 1],
+        S: [0, 1],
+        ArrowLeft: [-1, 0],
+        a: [-1, 0],
+        A: [-1, 0],
+        ArrowRight: [1, 0],
+        d: [1, 0],
+        D: [1, 0],
+      };
+      const delta = moveMap[e.key];
+      if (delta) {
         e.preventDefault();
-        handleMoveToTile(activeRun.playerPos.x, activeRun.playerPos.y - 1);
-      } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
-        e.preventDefault();
-        handleMoveToTile(activeRun.playerPos.x, activeRun.playerPos.y + 1);
-      } else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
-        e.preventDefault();
-        handleMoveToTile(activeRun.playerPos.x - 1, activeRun.playerPos.y);
-      } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
-        e.preventDefault();
-        handleMoveToTile(activeRun.playerPos.x + 1, activeRun.playerPos.y);
+        handleMoveToTile(activeRun.playerPos.x + delta[0], activeRun.playerPos.y + delta[1]);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -607,952 +843,877 @@ export const DungeonView: React.FC<Props> = ({
 
   const handleBuyItem = async (itemId: string) => {
     setHubNotice('');
-    const result = purchaseDungeonShopItem(dungeon, itemId);
-    if ('error' in result) {
-      setHubNotice(result.error);
+    const res = purchaseDungeonShopItem(dungeon, itemId);
+    if ('error' in res) {
+      setHubNotice(res.error);
       return;
     }
-    playDungeonSound('shop', muted);
-    await onSaveDungeonProgress(result.next, result.message);
-    setHubNotice(result.message);
+    playDungeonSound('gold', muted);
+    await onSaveDungeonProgress(res.next, res.message);
   };
 
-  const handleEquipShop = async (itemId: string) => {
-    setHubNotice('');
+  const handleEquipShopItem = async (itemId: string) => {
     const next = equipOwnedShopItem(dungeon, itemId);
-    playDungeonSound('shop', muted);
-    await onSaveDungeonProgress(next, 'Store equipment updated.');
+    await onSaveDungeonProgress(next, 'Equipped.');
   };
 
   const handleEquipAbility = async (abilityId: string) => {
     setHubNotice('');
-    const result = equipDungeonAbility(dungeon, profile.level, abilityId);
-    if ('error' in result) {
-      setHubNotice(result.error);
+    const res = equipDungeonAbility(dungeon, profile.level, abilityId);
+    if ('error' in res) {
+      setHubNotice(res.error);
       return;
     }
-    playDungeonSound('shop', muted);
-    await onSaveDungeonProgress(result.next, result.message);
-    setHubNotice(result.message);
+    playDungeonSound('step', muted);
+    await onSaveDungeonProgress(res.next, res.message);
   };
 
-  // =========================================================
-  // ACTIVE ROGUELIKE GATE RUN VIEW
-  // =========================================================
+  const handleHubPotion = async (kind: 'health' | 'greater_health' | 'stamina') => {
+    setHubNotice('');
+    const res = useHubDungeonPotion(profile, kind, todayDateKey);
+    if ('error' in res) {
+      setHubNotice(res.error);
+      return;
+    }
+    playDungeonSound('potion', muted);
+    await onSaveDungeonProgress(res.next, res.message);
+  };
+
+  // =========================================================================
+  // ACTIVE DUNGEON RUN VIEW (Illustrated Roguelike Game Screen)
+  // =========================================================================
   if (activeRun) {
+    const themeVisual = getDungeonThemeVisual(activeRun.themeId);
     const currentTile = getCurrentTile(activeRun);
     const activeCombat = getActiveCombatChallenge(activeRun);
-    const canLeave = canLeaveCurrentTile(activeRun);
-    const hasClearedAdjacent =
-      activeRun.status === 'exploring' &&
-      activeRun.activeCombatChallengeId === null &&
-      [
-        [activeRun.playerPos.x + 1, activeRun.playerPos.y],
-        [activeRun.playerPos.x - 1, activeRun.playerPos.y],
-        [activeRun.playerPos.x, activeRun.playerPos.y + 1],
-        [activeRun.playerPos.x, activeRun.playerPos.y - 1],
-      ].some(([nx, ny]) => isTileCleared(activeRun.grid[ny]?.[nx]));
-    const clearedInTile = currentTile
-      ? currentTile.challenges.filter((c) => c.cleared).length
-      : 0;
-    const totalInTile = currentTile ? currentTile.challenges.length : 0;
-    const selectedChallenge: TileChallenge | null =
-      currentTile?.challenges.find((c) => c.id === selectedChallengeId && !c.cleared) ?? null;
+    const canExitTile = canLeaveCurrentTile(activeRun);
+    const selectedChallenge =
+      currentTile?.challenges.find((c) => c.id === selectedChallengeId && !c.cleared) ??
+      currentTile?.challenges.find((c) => !c.cleared) ??
+      null;
 
-    const hpPct = Math.max(
-      0,
-      Math.min(100, Math.round((activeRun.playerHp / activeRun.playerMaxHp) * 100))
-    );
-    const anyStaminaUsed = isAnyStaminaBelowMax(
-      activeRun.playerStamina,
-      activeRun.playerMaxStamina
-    );
-    const miasmaRestCost = Math.max(6, Math.round(activeRun.playerMaxHp * 0.12));
+    const persistentNow = extractPersistentGateProgress(activeRun);
+    const totalClaimed = persistentNow.claimedChallengeIds.length;
+    const totalInGate = Math.max(1, persistentNow.totalChallengeCount);
+    const hpPct = Math.max(0, Math.min(100, Math.round((activeRun.playerHp / activeRun.playerMaxHp) * 100)));
+    const anyStaminaLow = isAnyStaminaBelowMax(activeRun.playerStamina, activeRun.playerMaxStamina);
 
     return (
-      <div className="space-y-5">
-        {/* Compact Dungeon HUD Header */}
-        <div className="system-window system-corner rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-0.5">
-            <p className="text-xs font-mono text-sky-300">
-              Gate {activeRun.depth} · {activeRun.gateRank}-Rank · {activeRun.realmName}
-            </p>
-            <h1 className="font-display text-lg sm:text-xl font-bold text-white">
-              {profile.username}{' '}
-              <span className="text-sky-300 font-mono text-sm">Lv.{profile.level}</span>
-            </h1>
-          </div>
+      <div className="space-y-3">
+        {/* Top Game HUD Bar */}
+        <div
+          className="relative overflow-hidden rounded-2xl border bg-slate-950/95 px-3.5 py-2.5 sm:px-4"
+          style={{ borderColor: `${themeVisual.accentHex}44` }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5">
+              <div
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-2 text-base font-black"
+                style={{
+                  borderColor: themeVisual.accentHex,
+                  color: themeVisual.accentHex,
+                  backgroundColor: `${themeVisual.accentHex}18`,
+                  boxShadow: `0 0 14px ${themeVisual.accentHex}33`,
+                }}
+              >
+                {activeRun.gateRank}
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-black tracking-wide text-white sm:text-base">
+                    Gate {activeRun.depth} · {activeRun.realmName}
+                  </h2>
+                  {activeRun.alreadyCleared && (
+                    <span
+                      title="Gate Boss Defeated"
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300"
+                    >
+                      <Trophy className="h-3 w-3" />
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 flex items-center gap-3 text-xs font-semibold tabular-nums text-slate-300">
+                  <span className="inline-flex items-center gap-1 text-amber-300" title="Looted Gold">
+                    <Coins className="h-3.5 w-3.5" />
+                    {activeRun.goldCollected}
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-emerald-300" title="Account Challenges Claimed">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {totalClaimed}/{totalInGate}
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-rose-300" title="Enemies Defeated">
+                    <Skull className="h-3.5 w-3.5" />
+                    {activeRun.monstersSlain}
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-slate-400" title="Turns">
+                    <Footprints className="h-3.5 w-3.5" />
+                    {activeRun.turnsElapsed}
+                  </span>
+                </div>
+              </div>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
-            <span className="inline-flex items-center gap-1.5 text-amber-300 font-semibold">
-              <Coins className="w-4 h-4" />+{activeRun.goldCollected}g
-            </span>
-            <span className="inline-flex items-center gap-1.5 text-emerald-300">
-              <CheckCircle2 className="w-4 h-4" />
-              {activeRun.challengesCleared} Cleared
-            </span>
-            <span className="inline-flex items-center gap-1.5 text-slate-300">
-              <Skull className="w-4 h-4 text-rose-400" />
-              {activeRun.monstersSlain} Slain
-            </span>
-            <button
-              type="button"
-              aria-label={muted ? 'Unmute dungeon audio' : 'Mute dungeon audio'}
-              onClick={() => setMuted((m) => !m)}
-              className="min-h-[40px] min-w-[40px] rounded-lg border border-slate-700 hover:border-sky-400/50 text-slate-300 flex items-center justify-center"
-            >
-              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-            </button>
-            {activeRun.status === 'exploring' && (
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                disabled={busy}
-                onClick={() => void handleSaveAndPause()}
-                className="min-h-[40px] px-3 py-1.5 rounded-lg border border-sky-400/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200 text-xs font-sans font-medium inline-flex items-center gap-1.5"
+                onClick={() => setMuted((m) => !m)}
+                aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-800 bg-slate-900/90 text-slate-300 hover:border-slate-700 hover:text-white"
               >
-                <PauseCircle className="w-3.5 h-3.5" />
-                Save &amp; Pause
+                {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
               </button>
-            )}
-            <button
-              type="button"
-              disabled={busy || runSaveState === 'saving'}
-              onClick={() => void handleRetreat()}
-              className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-slate-700 hover:border-rose-400/50 text-slate-300 hover:text-rose-200 text-xs font-sans font-medium"
-            >
-              Retreat
-            </button>
+              {activeRun.status === 'exploring' && (
+                <button
+                  type="button"
+                  onClick={handleSaveAndPause}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-500/15 px-3 text-xs font-bold text-sky-200 hover:bg-sky-500/25"
+                >
+                  <PauseCircle className="h-4 w-4" />
+                  <span className="hidden sm:inline">Save</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleRetreatOrBank}
+                className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold ${
+                  activeRun.alreadyCleared
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                    : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-rose-500/50 hover:text-rose-200'
+                }`}
+              >
+                <LogOut className="h-4 w-4" />
+                <span>
+                  {activeRun.status === 'exploring'
+                    ? activeRun.alreadyCleared
+                      ? 'Exit'
+                      : 'Recall'
+                    : 'Hub'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Sleek Account-Wide HP + 4-Attribute Stamina Gauge Strip */}
+          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-12">
+            {/* HP Bar */}
+            <div className="flex items-center gap-2 rounded-xl border border-rose-500/25 bg-slate-900/80 px-2.5 py-1.5 sm:col-span-4">
+              <Heart className="h-4 w-4 shrink-0 text-rose-400" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between text-[11px] font-bold tabular-nums">
+                  <span className="text-rose-200">HP</span>
+                  <span className="text-white">
+                    {activeRun.playerHp}/{activeRun.playerMaxHp}
+                  </span>
+                </div>
+                <div className="mt-1 h-2 overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-rose-600 to-rose-400 transition-all duration-300"
+                    style={{ width: `${hpPct}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 4 Attribute Stamina Bars */}
+            <div className="grid grid-cols-4 gap-1.5 sm:col-span-8">
+              {STAT_ORDER.map((statKey) => {
+                const vis = STAT_VISUAL[statKey];
+                const cur = activeRun.playerStamina[statKey];
+                const max = activeRun.playerMaxStamina[statKey];
+                const pct = Math.max(0, Math.min(100, Math.round((cur / Math.max(1, max)) * 100)));
+                const momentum = getAttributeStaminaState(cur, max);
+                const StatIcon = vis.Icon;
+                return (
+                  <div
+                    key={statKey}
+                    title={`${vis.abbr} Stamina ${cur}/${max} (${momentum})`}
+                    className={`rounded-xl border px-2 py-1.5 ${
+                      momentum === 'fatigued'
+                        ? 'border-rose-500/45 bg-rose-950/35'
+                        : 'border-slate-800 bg-slate-900/80'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-bold tabular-nums">
+                      <span className={`inline-flex items-center gap-1 ${vis.textClass}`}>
+                        <StatIcon className="h-3 w-3" />
+                        <span className="hidden xs:inline">{vis.abbr}</span>
+                      </span>
+                      <span className={momentum === 'fatigued' ? 'text-rose-300' : 'text-slate-100'}>
+                        {cur}
+                      </span>
+                    </div>
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          momentum === 'fatigued' ? 'bg-rose-500' : vis.barClass
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
 
-        {/* Main 2-Column Layout: Left = 5x5 Dungeon Map & Vitals, Right = Tile Challenges / Turn-Based Combat */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* LEFT: Vitals, 4 Attribute Stamina Bars & Interactive 5x5 Tile Map */}
-          <section className="lg:col-span-5 system-window rounded-2xl p-4 sm:p-5 space-y-4">
-            {/* HP Bar */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-                <span className="text-rose-300 inline-flex items-center gap-1 font-semibold">
-                  <Heart className="w-3.5 h-3.5" />
-                  Health
-                </span>
-                <span className="text-white font-semibold">
-                  {activeRun.playerHp}/{activeRun.playerMaxHp} HP
-                </span>
-              </div>
-              <div className="h-2.5 w-full rounded-full bg-slate-800 overflow-hidden">
+        {/* Victory / Defeat Overlay Banner */}
+        {activeRun.status !== 'exploring' && (
+          <div
+            className={`rounded-2xl border p-4 sm:p-5 ${
+              activeRun.status === 'victory'
+                ? 'border-emerald-500/45 bg-gradient-to-r from-emerald-950/60 via-slate-950 to-slate-950'
+                : 'border-rose-500/45 bg-gradient-to-r from-rose-950/60 via-slate-950 to-slate-950'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3.5">
                 <div
-                  className="h-full bg-rose-500 transition-all duration-200"
-                  style={{ width: `${hpPct}%` }}
-                />
+                  className={`flex h-12 w-12 items-center justify-center rounded-2xl border ${
+                    activeRun.status === 'victory'
+                      ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
+                      : 'border-rose-400/50 bg-rose-500/20 text-rose-300'
+                  }`}
+                >
+                  {activeRun.status === 'victory' ? (
+                    <Trophy className="h-6 w-6" />
+                  ) : (
+                    <Skull className="h-6 w-6" />
+                  )}
+                </div>
+                <div>
+                  <h3 className="text-lg font-black text-white">
+                    {activeRun.status === 'victory'
+                      ? `Gate ${activeRun.depth} Cleared`
+                      : `Gate ${activeRun.depth} Recall`}
+                  </h3>
+                  <div className="mt-1 flex flex-wrap items-center gap-3 text-xs font-bold tabular-nums">
+                    <span className="inline-flex items-center gap-1 text-amber-300">
+                      <Coins className="h-3.5 w-3.5" />+
+                      {activeRun.status === 'victory'
+                        ? activeRun.goldCollected
+                        : Math.floor(activeRun.goldCollected * 0.5)}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-emerald-300">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {totalClaimed}/{totalInGate}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-slate-300">
+                      <Footprints className="h-3.5 w-3.5" />
+                      {activeRun.turnsElapsed}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {runSaveState === 'saving' && (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300">
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    Saving...
+                  </span>
+                )}
+                {runSaveState === 'error' && (
+                  <button
+                    type="button"
+                    onClick={() => void commitRunOutcome(activeRun)}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-rose-500/50 bg-rose-500/20 px-3 text-xs font-bold text-rose-200 hover:bg-rose-500/30"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Retry Save
+                  </button>
+                )}
+                {activeRun.status === 'victory' && (
+                  <button
+                    type="button"
+                    disabled={runSaveState === 'saving' || accountVitals.hp <= 0}
+                    onClick={() => {
+                      const nextDepth = activeRun.depth + 1;
+                      setActiveRun(null);
+                      setSelectedDepth(nextDepth);
+                      void startGateRun(nextDepth, 'enter');
+                    }}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-emerald-500 px-4 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    <Swords className="h-4 w-4" />
+                    Gate {activeRun.depth + 1}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={runSaveState === 'saving'}
+                  onClick={() => setActiveRun(null)}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-4 text-xs font-bold text-white hover:border-slate-500"
+                >
+                  Gate Hub
+                </button>
               </div>
             </div>
+            {runSaveError && (
+              <p className="mt-2 text-xs font-medium text-rose-300">{runSaveError}</p>
+            )}
+          </div>
+        )}
 
-            {/* 4 Attribute Stamina Bars (STR / AGI / VIT / END) */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-slate-300 inline-flex items-center gap-1">
-                  <Zap className="w-3.5 h-3.5 text-sky-300" />
-                  Attribute Stamina Bars
+        {/* Main 2-Column Dungeon Arena */}
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+          {/* LEFT: Architectural Dungeon Map + Quick Belt */}
+          <div className="space-y-2.5 lg:col-span-5">
+            <DungeonMapBoard run={activeRun} onMoveToTile={handleMoveToTile} />
+
+            {/* Compact Icon Legend */}
+            <div className="flex items-center justify-between rounded-xl border border-slate-800/80 bg-slate-950/80 px-3 py-2 text-[11px] font-semibold text-slate-400">
+              <span className="inline-flex items-center gap-1">
+                <Compass className="h-3.5 w-3.5" style={{ color: themeVisual.accentHex }} />
+                You
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+                Vault
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Skull className="h-3.5 w-3.5 text-rose-400" />
+                Boss
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                Cleared
+              </span>
+            </div>
+
+            {/* Quick Consumable & Rest Belt */}
+            <div className="grid grid-cols-4 gap-1.5">
+              <button
+                type="button"
+                disabled={
+                  activeRun.status !== 'exploring' ||
+                  activeRun.healthPotions <= 0 ||
+                  activeRun.playerHp >= activeRun.playerMaxHp
+                }
+                onClick={() => handlePotion('health')}
+                title="Health Potion (+45% HP)"
+                className="flex h-12 flex-col items-center justify-center rounded-xl border border-rose-500/30 bg-slate-950/90 text-xs font-bold text-rose-200 transition hover:border-rose-400/60 hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  <FlaskConical className="h-3.5 w-3.5 text-rose-400" />
+                  <span className="tabular-nums">×{activeRun.healthPotions}</span>
                 </span>
-                <span className="text-slate-400 font-mono">
-                  Fresh ≥60% · Low &lt;25%
+                <span className="text-[10px] font-semibold text-rose-300/80">+45% HP</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  activeRun.status !== 'exploring' ||
+                  activeRun.greaterHealthPotions <= 0 ||
+                  activeRun.playerHp >= activeRun.playerMaxHp
+                }
+                onClick={() => handlePotion('greater_health')}
+                title="Greater Health Elixir (+85% HP)"
+                className="flex h-12 flex-col items-center justify-center rounded-xl border border-pink-500/30 bg-slate-950/90 text-xs font-bold text-pink-200 transition hover:border-pink-400/60 hover:bg-pink-500/10 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  <Heart className="h-3.5 w-3.5 text-pink-400" />
+                  <span className="tabular-nums">×{activeRun.greaterHealthPotions}</span>
                 </span>
+                <span className="text-[10px] font-semibold text-pink-300/80">+85% HP</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  activeRun.status !== 'exploring' ||
+                  activeRun.staminaPotions <= 0 ||
+                  !anyStaminaLow
+                }
+                onClick={() => handlePotion('stamina')}
+                title="Stamina Potion (+60% All Stamina)"
+                className="flex h-12 flex-col items-center justify-center rounded-xl border border-sky-500/30 bg-slate-950/90 text-xs font-bold text-sky-200 transition hover:border-sky-400/60 hover:bg-sky-500/10 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  <Zap className="h-3.5 w-3.5 text-sky-400" />
+                  <span className="tabular-nums">×{activeRun.staminaPotions}</span>
+                </span>
+                <span className="text-[10px] font-semibold text-sky-300/80">+60% STA</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  activeRun.status !== 'exploring' ||
+                  activeCombat !== null ||
+                  !anyStaminaLow
+                }
+                onClick={handleRestInChamber}
+                title="Rest in Chamber (+35% All STA, -12% HP)"
+                className="flex h-12 flex-col items-center justify-center rounded-xl border border-amber-500/30 bg-slate-950/90 text-xs font-bold text-amber-200 transition hover:border-amber-400/60 hover:bg-amber-500/10 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <span className="inline-flex items-center gap-1">
+                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                  <span>Rest</span>
+                </span>
+                <span className="text-[10px] font-semibold text-amber-300/80">+35% STA</span>
+              </button>
+            </div>
+          </div>
+
+          {/* RIGHT: Illustrated Chamber Scene Stage + Skill Bar */}
+          <div className="space-y-3 lg:col-span-7">
+            {/* 16:9 Atmospheric Chamber Scene Banner */}
+            <div
+              className="relative overflow-hidden rounded-2xl border bg-slate-950"
+              style={{
+                borderColor: activeCombat ? '#F43F5E66' : `${themeVisual.accentHex}44`,
+                backgroundImage: themeVisual.gradientFallback,
+              }}
+            >
+              <img
+                src={themeVisual.imageUrl}
+                alt={activeRun.realmName}
+                referrerPolicy="no-referrer"
+                className="h-44 w-full object-cover opacity-70 sm:h-52"
+              />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/55 to-slate-950/25" />
+
+              {/* Top Chamber Header Overlay */}
+              <div className="absolute inset-x-0 top-0 flex items-center justify-between px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-lg border bg-slate-950/80 px-2.5 py-1 text-xs font-black text-white backdrop-blur-sm"
+                    style={{ borderColor: `${themeVisual.accentHex}66` }}
+                  >
+                    {currentTile?.kind === 'boss' ? (
+                      <Crown className="h-3.5 w-3.5 text-amber-300" />
+                    ) : currentTile?.kind === 'treasure' ? (
+                      <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+                    ) : (
+                      <Compass className="h-3.5 w-3.5" style={{ color: themeVisual.accentHex }} />
+                    )}
+                    {currentTile?.name ?? 'Chamber'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-slate-950/80 px-2.5 py-1 text-xs font-bold tabular-nums backdrop-blur-sm">
+                  {canExitTile ? (
+                    <span className="inline-flex items-center gap-1 text-emerald-300">
+                      <Footprints className="h-3.5 w-3.5" />
+                      Open
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-amber-300">
+                      <Lock className="h-3.5 w-3.5" />
+                      0/1
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-2 font-mono tabular-nums">
-                {STAT_ORDER.map((statKey) => {
-                  const meta = STAT_LABELS[statKey];
-                  const cur = activeRun.playerStamina[statKey];
-                  const max = activeRun.playerMaxStamina[statKey];
-                  const eff = activeRun.stats.effectiveStats[statKey];
-                  const pct = max > 0 ? Math.max(0, Math.min(100, Math.round((cur / max) * 100))) : 0;
-                  const state = getAttributeStaminaState(cur, max);
 
-                  return (
-                    <div
-                      key={statKey}
-                      className={`rounded-lg border bg-slate-950/80 px-2.5 py-2 space-y-1 ${
-                        state === 'fatigued' ? 'border-rose-500/55' : meta.borderClass
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-[11px] gap-1">
-                        <span className={`font-bold ${meta.colorClass}`}>
-                          {meta.abbr} <span className="text-slate-400 font-normal">{eff}</span>
-                        </span>
-                        <span className="text-white font-semibold">
-                          {cur}/{max}
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+              {/* Bottom Scene Content: Either Active Enemy Boss/Monster Frame OR Current Room Summary */}
+              {activeCombat && activeCombat.monster ? (
+                <div className="absolute inset-x-0 bottom-0 p-3.5 sm:p-4">
+                  <div className="rounded-xl border border-rose-500/45 bg-slate-950/85 p-3 backdrop-blur-md">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
                         <div
-                          className={`h-full transition-all duration-200 ${
-                            state === 'fatigued' ? 'bg-rose-500' : meta.barClass
+                          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border-2 text-lg font-black ${
+                            activeCombat.monster.isBoss
+                              ? 'border-amber-400 bg-rose-950/90 text-amber-300 shadow-[0_0_18px_rgba(244,63,94,0.5)]'
+                              : 'border-rose-400/70 bg-rose-950/80 text-rose-200'
                           }`}
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                      <div className="flex items-center justify-between text-[10px]">
-                        <span className="text-slate-500">{meta.name}</span>
-                        <span
-                          className={
-                            state === 'fresh'
-                              ? 'text-emerald-300'
-                              : state === 'fatigued'
-                                ? 'text-rose-300 font-semibold'
-                                : 'text-slate-400'
-                          }
                         >
-                          {state === 'fresh' ? 'Fresh' : state === 'fatigued' ? 'Fatigued' : 'Steady'}
-                        </span>
+                          {activeCombat.monster.isBoss ? (
+                            <Crown className="h-5 w-5" />
+                          ) : (
+                            <Skull className="h-5 w-5" />
+                          )}
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-black text-white sm:text-base">
+                              {activeCombat.monster.name}
+                            </span>
+                            {activeCombat.monster.charging && (
+                              <span className="inline-flex animate-pulse items-center gap-1 rounded bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-black text-rose-200">
+                                <AlertTriangle className="h-3 w-3" />
+                                1.65x
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-3 text-xs font-bold tabular-nums text-slate-300">
+                            <span className="inline-flex items-center gap-1 text-rose-300" title="Enemy Attack">
+                              <Sword className="h-3 w-3" />
+                              {activeCombat.monster.attack}
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-emerald-300" title="Enemy Defense">
+                              <Shield className="h-3 w-3" />
+                              {activeCombat.monster.defense}
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-amber-300" title="One-Time Gold Loot">
+                              <Coins className="h-3 w-3" />
+                              {activeCombat.monster.goldDrop}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-right text-xs font-black tabular-nums text-rose-200">
+                        {activeCombat.monster.hp}/{activeCombat.monster.maxHp}
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
 
-            {/* 5x5 Procedural Dungeon Tile Map */}
-            <div className="relative rounded-xl border border-sky-400/25 bg-[#040812] p-2.5 select-none">
-              <div className="grid grid-cols-5 gap-2">
-                {activeRun.grid.map((row, y) =>
-                  row.map((tile, x) => {
-                    if (!tile) {
-                      return (
-                        <div
-                          key={`${x}_${y}`}
-                          className="aspect-square rounded-lg bg-[#03060E] border border-slate-900/50"
-                        />
-                      );
-                    }
-
-                    const isPlayer =
-                      activeRun.playerPos.x === x && activeRun.playerPos.y === y;
-                    const isAdjacent =
-                      Math.abs(x - activeRun.playerPos.x) +
-                        Math.abs(y - activeRun.playerPos.y) ===
-                      1;
-                    const tileClearedCount = tile.challenges.filter((c) => c.cleared).length;
-                    const tileAllCleared = tileClearedCount === tile.challenges.length;
-                    const movable = canMoveToTile(activeRun, x, y);
-                    const isBacktrackOnly = movable && !canLeave && isTileCleared(tile);
-
-                    if (!tile.revealed) {
-                      return (
-                        <div
-                          key={tile.id}
-                          className="aspect-square rounded-lg border border-slate-800/40 bg-slate-950/50 flex items-center justify-center text-slate-700 text-xs font-mono"
-                        >
-                          ?
-                        </div>
-                      );
-                    }
-
-                    return (
-                      <button
-                        key={tile.id}
-                        type="button"
-                        disabled={!movable}
-                        onClick={() => handleMoveToTile(x, y)}
-                        aria-label={`${tile.name} (${tileClearedCount}/${tile.challenges.length} cleared)${isBacktrackOnly ? ' — Return to cleared tile' : ''}`}
+                    <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-rose-600 via-rose-500 to-amber-400 transition-all duration-300"
                         style={{
-                          backgroundColor: isPlayer
-                            ? '#0D2847'
-                            : tile.kind === 'boss'
-                              ? '#241029'
-                              : tile.visited
-                                ? activeRun.floorHex
-                                : '#081224',
+                          width: `${Math.max(
+                            0,
+                            Math.min(
+                              100,
+                              Math.round(
+                                (activeCombat.monster.hp / Math.max(1, activeCombat.monster.maxHp)) *
+                                  100
+                              )
+                            )
+                          )}%`,
                         }}
-                        className={`aspect-square rounded-lg border p-1 flex flex-col items-center justify-center gap-0.5 relative transition-all ${
-                          isPlayer
-                            ? 'border-sky-300 ring-2 ring-sky-400/60 shadow-[0_0_16px_rgba(56,189,248,0.35)]'
-                            : isBacktrackOnly
-                              ? 'border-sky-400/80 hover:border-sky-300 hover:scale-[1.03] cursor-pointer'
-                              : movable
-                                ? 'border-emerald-400/70 hover:border-emerald-300 hover:scale-[1.03] cursor-pointer'
-                                : isAdjacent
-                                  ? 'border-slate-700/80 opacity-80 cursor-not-allowed'
-                                  : 'border-slate-800 cursor-default'
-                        }`}
-                      >
-                        {isPlayer ? (
-                          <span
-                            className="w-6 h-6 rounded-full flex items-center justify-center font-display text-xs font-bold text-slate-950"
-                            style={{
-                              backgroundColor: profile.avatar.eyeGlow || '#38BDF8',
-                              boxShadow: `0 0 10px ${profile.avatar.auraColor || '#0EA5E9'}`,
-                            }}
-                          >
-                            H
-                          </span>
-                        ) : tile.kind === 'boss' ? (
-                          <Crown className="w-4 h-4 text-amber-300" />
-                        ) : tile.kind === 'treasure' ? (
-                          <Coins className="w-4 h-4 text-amber-300" />
-                        ) : tile.kind === 'entrance' ? (
-                          <Compass className="w-4 h-4 text-sky-300" />
-                        ) : (
-                          <Swords
-                            className={`w-3.5 h-3.5 ${
-                              tileAllCleared ? 'text-emerald-400' : 'text-slate-400'
-                            }`}
-                          />
-                        )}
-
-                        <span className="font-mono text-[10px] leading-none tabular-nums text-slate-300">
-                          {tileClearedCount}/{tile.challenges.length}
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="absolute inset-x-0 bottom-0 flex items-end justify-between px-4 pb-3">
+                  <div className="flex items-center gap-2">
+                    {currentTile?.challenges.map((ch) => {
+                      const st = STAT_VISUAL[ch.focusStat];
+                      const StIcon = st.Icon;
+                      return (
+                        <span
+                          key={ch.id}
+                          className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border backdrop-blur-sm ${
+                            ch.cleared
+                              ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
+                              : ch.type === 'combat'
+                                ? 'border-rose-400/50 bg-rose-500/20 text-rose-200'
+                                : `${st.borderClass} bg-slate-950/80 ${st.textClass}`
+                          }`}
+                        >
+                          {ch.cleared ? (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          ) : ch.type === 'combat' ? (
+                            <Skull className="h-3.5 w-3.5" />
+                          ) : (
+                            <StIcon className="h-3.5 w-3.5" />
+                          )}
                         </span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-
-              {/* Victory / Defeat Overlay with Explicit Save Confirmation & Retry */}
-              {activeRun.status !== 'exploring' && (
-                <div className="absolute inset-0 rounded-xl bg-[#040812]/94 backdrop-blur-sm flex items-center justify-center p-4">
-                  <div className="system-window system-corner max-w-xs w-full rounded-2xl p-5 text-center space-y-3.5">
-                    {activeRun.status === 'victory' ? (
-                      <>
-                        <Trophy className="w-9 h-9 text-amber-300 mx-auto" />
-                        <div className="space-y-1">
-                          <p className="text-xs font-mono text-sky-300">
-                            Gate {activeRun.depth} · {activeRun.gateRank}-Rank Cleared
-                          </p>
-                          <h2 className="font-display text-xl font-bold text-white">
-                            Dungeon Conquered
-                          </h2>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
-                          <div className="rounded-lg border border-slate-800 bg-slate-950/75 p-2">
-                            <p className="text-amber-300 text-base font-bold">
-                              +{activeRun.goldCollected}g
-                            </p>
-                            <p className="text-slate-400">Gold Earned</p>
-                          </div>
-                          <div className="rounded-lg border border-slate-800 bg-slate-950/75 p-2">
-                            <p className="text-white text-base font-bold">
-                              {activeRun.challengesCleared}
-                            </p>
-                            <p className="text-slate-400">Cleared</p>
-                          </div>
-                        </div>
-
-                        {/* Save status indicator */}
-                        {runSaveState === 'saving' && (
-                          <p className="text-xs font-mono text-sky-300 animate-pulse">
-                            Saving gate clear &amp; rewards...
-                          </p>
-                        )}
-                        {runSaveState === 'saved' && (
-                          <p className="text-xs font-mono text-emerald-300 inline-flex items-center justify-center gap-1">
-                            <BookmarkCheck className="w-3.5 h-3.5" />
-                            Gate {activeRun.depth} clear saved · Gate {activeRun.depth + 1} unlocked
-                          </p>
-                        )}
-                        {runSaveState === 'error' && (
-                          <div className="rounded-lg border border-rose-500/50 bg-rose-950/40 p-2.5 space-y-2 text-left">
-                            <p className="text-[11px] text-rose-200 flex items-start gap-1.5">
-                              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-400" />
-                              <span>{runSaveError}</span>
-                            </p>
-                            <button
-                              type="button"
-                              onClick={() => void commitRunOutcome(activeRun)}
-                              className="w-full min-h-[36px] rounded-lg bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold text-xs inline-flex items-center justify-center gap-1.5"
-                            >
-                              <RefreshCw className="w-3.5 h-3.5" />
-                              Retry Save
-                            </button>
-                          </div>
-                        )}
-
-                        <div className="flex flex-col gap-2">
-                          <button
-                            type="button"
-                            disabled={runSaveState !== 'saved' || enteringGate}
-                            onClick={() => void startGateRun(activeRun.depth + 1, 'enter')}
-                            className="w-full min-h-[44px] rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-45 text-slate-950 font-semibold text-sm"
-                          >
-                            Enter Gate {activeRun.depth + 1}
-                          </button>
-                          <div className="grid grid-cols-2 gap-2">
-                            <button
-                              type="button"
-                              disabled={runSaveState === 'saving'}
-                              onClick={() => {
-                                setActiveRun(null);
-                                setHubTab('store');
-                              }}
-                              className="min-h-[42px] rounded-lg border border-sky-400/40 bg-sky-500/10 hover:bg-sky-500/20 disabled:opacity-45 text-sky-200 font-semibold text-xs"
-                            >
-                              Open Store
-                            </button>
-                            <button
-                              type="button"
-                              disabled={runSaveState === 'saving'}
-                              onClick={() => setActiveRun(null)}
-                              className="min-h-[42px] rounded-lg border border-slate-700 disabled:opacity-45 text-slate-300 hover:text-white font-medium text-xs"
-                            >
-                              Back to Hub
-                            </button>
-                          </div>
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <Skull className="w-9 h-9 text-rose-400 mx-auto" />
-                        <div className="space-y-1">
-                          <p className="text-xs font-mono text-rose-300">
-                            Gate {activeRun.depth} · {activeRun.realmName}
-                          </p>
-                          <h2 className="font-display text-xl font-bold text-white">
-                            Defeated in Gate
-                          </h2>
-                        </div>
-                        <p className="text-xs text-slate-300 leading-relaxed">
-                          Emergency recall pulled you out safely with{' '}
-                          <span className="font-mono font-semibold text-amber-300">
-                            +{Math.floor(activeRun.goldCollected * 0.5)} Gold
-                          </span>{' '}
-                          recovered.
-                        </p>
-
-                        {runSaveState === 'saving' && (
-                          <p className="text-xs font-mono text-sky-300 animate-pulse">
-                            Saving recovered Gold...
-                          </p>
-                        )}
-                        {runSaveState === 'error' && (
-                          <div className="rounded-lg border border-rose-500/50 bg-rose-950/40 p-2.5 space-y-2 text-left">
-                            <p className="text-[11px] text-rose-200 flex items-start gap-1.5">
-                              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-400" />
-                              <span>{runSaveError}</span>
-                            </p>
-                            <button
-                              type="button"
-                              onClick={() => void commitRunOutcome(activeRun)}
-                              className="w-full min-h-[36px] rounded-lg bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold text-xs inline-flex items-center justify-center gap-1.5"
-                            >
-                              <RefreshCw className="w-3.5 h-3.5" />
-                              Retry Save
-                            </button>
-                          </div>
-                        )}
-
-                        <div className="flex flex-col gap-2">
-                          <button
-                            type="button"
-                            disabled={runSaveState === 'saving' || enteringGate}
-                            onClick={() => void startGateRun(activeRun.depth, 'restart')}
-                            className="w-full min-h-[44px] rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-45 text-slate-950 font-semibold text-sm"
-                          >
-                            Retry Gate {activeRun.depth}
-                          </button>
-                          <div className="grid grid-cols-2 gap-2">
-                            <button
-                              type="button"
-                              disabled={runSaveState === 'saving'}
-                              onClick={() => {
-                                setActiveRun(null);
-                                setHubTab('store');
-                              }}
-                              className="min-h-[42px] rounded-lg border border-sky-400/40 bg-sky-500/10 hover:bg-sky-500/20 disabled:opacity-45 text-sky-200 font-semibold text-xs"
-                            >
-                              Open Store
-                            </button>
-                            <button
-                              type="button"
-                              disabled={runSaveState === 'saving'}
-                              onClick={() => setActiveRun(null)}
-                              className="min-h-[42px] rounded-lg border border-slate-700 disabled:opacity-45 text-slate-300 hover:text-white font-medium text-xs"
-                            >
-                              Back to Hub
-                            </button>
-                          </div>
-                        </div>
-                      </>
-                    )}
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-slate-950/75 px-2.5 py-1 text-xs font-bold tabular-nums text-slate-200 backdrop-blur-sm">
+                    <span className="inline-flex items-center gap-1 text-rose-300">
+                      <Sword className="h-3 w-3" />
+                      {activeRun.stats.attack}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-emerald-300">
+                      <Shield className="h-3 w-3" />
+                      {activeRun.stats.defense}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-sky-300">
+                      <Crosshair className="h-3 w-3" />
+                      {Math.round(activeRun.stats.critChance * 100)}%
+                    </span>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Map Movement Hint */}
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span
-                className={`inline-flex items-center gap-1.5 font-medium ${
-                  canLeave
-                    ? 'text-emerald-300'
-                    : hasClearedAdjacent
-                      ? 'text-sky-300'
-                      : 'text-amber-300'
-                }`}
-              >
-                {canLeave ? (
-                  <>
-                    <Unlock className="w-3.5 h-3.5 shrink-0" />
-                    Exit Unlocked — tap any highlighted adjacent tile
-                  </>
-                ) : hasClearedAdjacent ? (
-                  <>
-                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                    Clear 1 challenge to advance — or tap a cleared tile to return
-                  </>
-                ) : (
-                  <>
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
-                    Clear at least 1 challenge to leave this tile
-                  </>
-                )}
-              </span>
-            </div>
-
-            {/* Potion Belt */}
-            <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-800">
-              <button
-                type="button"
-                disabled={
-                  activeRun.healthPotions <= 0 ||
-                  activeRun.playerHp >= activeRun.playerMaxHp ||
-                  activeRun.status !== 'exploring'
-                }
-                onClick={() => handlePotion('health')}
-                className="min-h-[46px] px-2 py-1.5 rounded-lg border border-rose-400/35 bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-35 text-rose-200 text-xs font-medium flex flex-col items-center justify-center"
-              >
-                <span className="inline-flex items-center gap-1 font-semibold">
-                  <FlaskConical className="w-3.5 h-3.5" />
-                  HP
-                </span>
-                <span className="font-mono text-[11px] tabular-nums">
-                  x{activeRun.healthPotions}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                disabled={
-                  activeRun.greaterHealthPotions <= 0 ||
-                  activeRun.playerHp >= activeRun.playerMaxHp ||
-                  activeRun.status !== 'exploring'
-                }
-                onClick={() => handlePotion('greater_health')}
-                className="min-h-[46px] px-2 py-1.5 rounded-lg border border-rose-400/45 bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-35 text-rose-100 text-xs font-medium flex flex-col items-center justify-center"
-              >
-                <span className="inline-flex items-center gap-1 font-semibold">
-                  <Heart className="w-3.5 h-3.5" />
-                  Elixir
-                </span>
-                <span className="font-mono text-[11px] tabular-nums">
-                  x{activeRun.greaterHealthPotions}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                disabled={
-                  activeRun.staminaPotions <= 0 ||
-                  !anyStaminaUsed ||
-                  activeRun.status !== 'exploring'
-                }
-                onClick={() => handlePotion('stamina')}
-                className="min-h-[46px] px-2 py-1.5 rounded-lg border border-sky-400/35 bg-sky-500/10 hover:bg-sky-500/20 disabled:opacity-35 text-sky-200 text-xs font-medium flex flex-col items-center justify-center"
-              >
-                <span className="inline-flex items-center gap-1 font-semibold">
-                  <Zap className="w-3.5 h-3.5" />
-                  All STA
-                </span>
-                <span className="font-mono text-[11px] tabular-nums">
-                  x{activeRun.staminaPotions}
-                </span>
-              </button>
-            </div>
-          </section>
-
-          {/* RIGHT: Current Tile Challenges OR Active Turn-Based Combat + Log */}
-          <aside className="lg:col-span-7 space-y-4">
+            {/* COMBAT ACTION BAR (4 Combat Abilities + Catch Breath) */}
             {activeCombat && activeCombat.monster ? (
-              /* ================================================
-                 TURN-BASED IN-TILE COMBAT ARENA (4 COMBAT ABILITIES)
-                 ================================================ */
-              <div className="system-window-crimson rounded-2xl p-5 space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-mono text-rose-300">
-                      Turn-Based Battle · Turn {activeRun.combatTurnNumber} · {currentTile?.name}
-                    </p>
-                    <h2 className="font-display text-xl font-bold text-white flex items-center gap-2 mt-0.5">
-                      {activeCombat.monster.isBoss && (
-                        <Crown className="w-5 h-5 text-amber-300 shrink-0" />
-                      )}
-                      {activeCombat.monster.name}
-                    </h2>
-                  </div>
-                  <div className="text-right font-mono tabular-nums text-xs">
-                    <p className="text-rose-200 font-bold text-sm">
-                      {activeCombat.monster.hp} / {activeCombat.monster.maxHp} HP
-                    </p>
-                    <p className="text-slate-400">
-                      ATK {activeCombat.monster.attack} · DEF {activeCombat.monster.defense} · +
-                      {activeCombat.monster.goldDrop}g
-                    </p>
-                  </div>
-                </div>
+              <div className="rounded-2xl border border-rose-500/30 bg-slate-950/90 p-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {activeRun.equippedCombatAbilities.map((ab, idx) => {
+                    const st = STAT_VISUAL[ab.stat];
+                    const StIcon = st.Icon;
+                    const curSta = activeRun.playerStamina[ab.stat];
+                    const canAfford = curSta >= ab.staminaCost;
+                    const effects = getCombatAbilityEffects(ab);
 
-                {/* Enemy HP Bar */}
-                <div className="h-2.5 w-full rounded-full bg-slate-900 overflow-hidden">
-                  <div
-                    className={`h-full transition-all duration-200 ${
-                      activeCombat.monster.isBoss ? 'bg-amber-400' : 'bg-rose-500'
-                    }`}
-                    style={{
-                      width: `${Math.max(
-                        0,
-                        Math.round((activeCombat.monster.hp / activeCombat.monster.maxHp) * 100)
-                      )}%`,
-                    }}
-                  />
-                </div>
-
-                {activeCombat.monster.charging && (
-                  <div className="rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs text-amber-200 font-medium">
-                    {activeCombat.monster.name} is charging a heavy strike — brace with VIT or evade with AGI!
-                  </div>
-                )}
-
-                {/* 4 Equipped Combat Abilities (STR / AGI / VIT / END) */}
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-white">
-                      Combat Abilities (Keys 1–4)
-                    </span>
-                    <span className="font-mono text-slate-400 tabular-nums">
-                      ATK {activeRun.stats.attack} · DEF {activeRun.stats.defense}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {activeRun.equippedCombatAbilities.map((ab, idx) => {
-                      const statMeta = STAT_LABELS[ab.stat];
-                      const statVal = activeRun.stats.effectiveStats[ab.stat];
-                      const curStam = activeRun.playerStamina[ab.stat];
-                      const maxStam = activeRun.playerMaxStamina[ab.stat];
-                      const canAfford = curStam >= ab.staminaCost;
-                      const momentum = getAttributeStaminaState(curStam, maxStam);
-                      return (
-                        <button
-                          key={ab.id}
-                          type="button"
-                          disabled={!canAfford || activeRun.status !== 'exploring'}
-                          onClick={() => handleCombatAbility(ab.id)}
-                          className="min-h-[82px] text-left rounded-xl border border-sky-400/35 bg-slate-950/85 hover:border-sky-300 hover:bg-sky-500/10 disabled:opacity-40 p-3 space-y-1 transition-colors"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-sm text-white truncate">
-                              <span className="font-mono text-xs text-slate-400 mr-1.5">
-                                [{idx + 1}]
+                    return (
+                      <button
+                        key={ab.id}
+                        type="button"
+                        disabled={!canAfford || activeRun.status !== 'exploring'}
+                        onClick={() => handleCombatAbility(ab.id)}
+                        className={`flex min-h-[58px] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
+                          canAfford
+                            ? `${st.borderClass} bg-slate-900/90 hover:brightness-115 active:scale-[0.99]`
+                            : 'cursor-not-allowed border-slate-800 bg-slate-950/60 opacity-45'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${st.borderClass} ${st.bgClass} ${st.textClass}`}
+                          >
+                            <StIcon className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] font-black text-slate-500">[{idx + 1}]</span>
+                              <span className="truncate text-xs font-black text-white">
+                                {ab.name}
                               </span>
-                              {ab.name}
-                            </span>
-                            <span
-                              className={`font-mono text-xs font-bold shrink-0 ${statMeta.colorClass}`}
-                            >
-                              {statMeta.abbr} {statVal}
-                            </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-2">
+                              {effects.map((ef, i) => (
+                                <EffectBadgeChip key={i} badge={ef} />
+                              ))}
+                            </div>
                           </div>
-                          <p className="text-[11px] text-slate-300 leading-snug">
-                            {summarizeCombatAbility(ab)}
-                          </p>
-                          <div className="flex items-center justify-between text-[11px] font-mono tabular-nums pt-0.5">
-                            <span className={canAfford ? statMeta.colorClass : 'text-rose-400'}>
-                              {canAfford
-                                ? `-${ab.staminaCost} ${statMeta.abbr} STA`
-                                : `Need ${ab.staminaCost} ${statMeta.abbr} STA`}
-                            </span>
-                            <span
-                              className={
-                                momentum === 'fresh'
-                                  ? 'text-emerald-300'
-                                  : momentum === 'fatigued'
-                                    ? 'text-rose-300'
-                                    : 'text-slate-400'
-                              }
-                            >
-                              {momentum === 'fresh'
-                                ? 'Fresh +12%'
-                                : momentum === 'fatigued'
-                                  ? 'Fatigued -15%'
-                                  : `${curStam}/${maxStam}`}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                        </div>
 
-                  {/* Tactical Catch Breath Recovery Action */}
-                  <button
-                    type="button"
-                    disabled={activeRun.status !== 'exploring'}
-                    onClick={handleCatchBreath}
-                    className="w-full min-h-[44px] rounded-xl border border-amber-400/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-40 px-4 py-2 text-xs font-semibold text-amber-200 inline-flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Wind className="w-4 h-4" />
-                    <span>
-                      [5] Catch Breath &amp; Brace (0 STA · +35% All STA · -20% Incoming Dmg)
-                    </span>
-                  </button>
+                        <div
+                          className={`flex shrink-0 flex-col items-end text-xs font-black tabular-nums ${
+                            canAfford ? st.textClass : 'text-rose-400'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-0.5">
+                            <Zap className="h-3 w-3" />
+                            {ab.staminaCost}
+                          </span>
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            {st.abbr}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
+
+                <button
+                  type="button"
+                  disabled={activeRun.status !== 'exploring'}
+                  onClick={handleCatchBreath}
+                  className="mt-2 flex h-11 w-full items-center justify-between rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 text-xs font-bold text-amber-200 transition hover:bg-amber-500/20"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <span className="text-[10px] font-black text-amber-400/80">[5]</span>
+                    <Shield className="h-4 w-4 text-amber-300" />
+                    <span>Catch Breath</span>
+                  </span>
+                  <span className="flex items-center gap-3 tabular-nums">
+                    <span className="inline-flex items-center gap-1 text-emerald-300">
+                      <Shield className="h-3.5 w-3.5" />
+                      -20%
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-amber-300">
+                      <Zap className="h-3.5 w-3.5" />
+                      +35%
+                    </span>
+                  </span>
+                </button>
               </div>
             ) : (
-              /* ================================================
-                 TILE CHALLENGES & 4 EXPLORATION ABILITIES
-                 ================================================ */
-              <div className="system-window rounded-2xl p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-                  <div>
-                    <p className="text-xs font-mono text-sky-300">
-                      Current Tile ({activeRun.playerPos.x + 1}, {activeRun.playerPos.y + 1}) ·{' '}
-                      {clearedInTile}/{totalInTile} Challenges Cleared
-                    </p>
-                    <h2 className="font-display text-xl font-bold text-white mt-0.5">
-                      {currentTile?.name ?? 'Dungeon Chamber'}
-                    </h2>
-                  </div>
-                  <span
-                    className={`text-xs font-mono font-semibold ${
-                      canLeave
-                        ? 'text-emerald-300'
-                        : hasClearedAdjacent
-                          ? 'text-sky-300'
-                          : 'text-amber-300'
-                    }`}
-                  >
-                    {canLeave
-                      ? 'Tile Exit Unlocked'
-                      : hasClearedAdjacent
-                        ? 'Clear 1 to Advance · Backtrack Open'
-                        : 'Clear 1 to Unlock Exit'}
-                  </span>
-                </div>
+              /* EXPLORATION ROOM CHALLENGES + 4 EXPLORATION ABILITIES */
+              <div className="space-y-2.5 rounded-2xl border border-slate-800 bg-slate-950/90 p-3">
+                {/* Room Challenge Cards (cleared stay visible & locked forever!) */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {currentTile?.challenges.map((ch) => {
+                    const st = STAT_VISUAL[ch.focusStat];
+                    const StIcon = st.Icon;
+                    const isSelected = selectedChallenge?.id === ch.id && !ch.cleared;
 
-                {/* Tile Challenge Cards (1-4 per tile) */}
-                <div className="space-y-2">
-                  <p className="text-xs font-semibold text-slate-300">
-                    Tile Challenges ({totalInTile})
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {currentTile?.challenges.map((ch) => {
-                      const statMeta = STAT_LABELS[ch.focusStat];
-                      const isSelected = selectedChallengeId === ch.id && !ch.cleared;
-                      return (
-                        <button
-                          key={ch.id}
-                          type="button"
-                          disabled={ch.cleared || activeRun.status !== 'exploring'}
-                          onClick={() => setSelectedChallengeId(ch.id)}
-                          className={`text-left rounded-xl border p-3 space-y-1.5 transition-colors ${
-                            ch.cleared
-                              ? 'border-emerald-500/30 bg-emerald-950/15 opacity-60 cursor-default'
-                              : isSelected
-                                ? ch.type === 'combat'
-                                  ? 'border-rose-400 bg-rose-500/15'
-                                  : 'border-sky-400 bg-sky-500/15'
-                                : 'border-slate-800 bg-slate-950/75 hover:border-sky-400/50'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="text-sm font-semibold text-white leading-tight flex items-center gap-1.5">
-                              {ch.cleared ? (
-                                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                              ) : ch.type === 'combat' ? (
-                                ch.monster?.isBoss ? (
-                                  <Crown className="w-4 h-4 text-amber-300 shrink-0" />
-                                ) : (
-                                  <Swords className="w-4 h-4 text-rose-400 shrink-0" />
-                                )
-                              ) : (
-                                <Compass className="w-4 h-4 text-sky-300 shrink-0" />
-                              )}
-                              {ch.title}
-                            </span>
-                            <span className="font-mono text-xs text-amber-300 font-semibold shrink-0 tabular-nums">
-                              +{ch.goldReward}g
-                            </span>
-                          </div>
-
-                          <p className="text-[11px] text-slate-400 leading-snug">
-                            {ch.description}
-                          </p>
-
-                          <div className="flex items-center justify-between text-[11px] font-mono pt-0.5">
-                            {ch.type === 'combat' && ch.monster ? (
-                              <span className="text-rose-300">
-                                Combat · {ch.monster.hp} HP · ATK {ch.monster.attack}
-                              </span>
-                            ) : (
-                              <span className={statMeta.colorClass}>
-                                Focus: {statMeta.abbr} ({statMeta.name})
-                              </span>
-                            )}
-                            <span className="text-slate-400">
-                              {ch.cleared ? 'Cleared' : isSelected ? 'Selected' : 'Select'}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Action Panel for the Selected Challenge */}
-                {selectedChallenge ? (
-                  selectedChallenge.type === 'combat' && selectedChallenge.monster ? (
-                    <div className="rounded-xl border border-rose-400/40 bg-rose-950/20 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <p className="text-xs font-mono text-rose-300">
-                          {selectedChallenge.monster.isBoss ? 'Gate Boss Encounter' : 'Enemy Encounter'}
-                        </p>
-                        <p className="text-sm font-semibold text-white">
-                          {selectedChallenge.monster.name} ({selectedChallenge.monster.hp} HP · ATK{' '}
-                          {selectedChallenge.monster.attack})
-                        </p>
-                      </div>
+                    return (
                       <button
+                        key={ch.id}
                         type="button"
-                        onClick={() => handleEngageCombat(selectedChallenge.id)}
-                        className="min-h-[46px] px-5 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 shrink-0"
+                        disabled={ch.cleared}
+                        onClick={() => !ch.cleared && setSelectedChallengeId(ch.id)}
+                        className={`flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-left transition ${
+                          ch.cleared
+                            ? 'cursor-default border-emerald-500/25 bg-emerald-950/20 opacity-75'
+                            : isSelected
+                              ? ch.type === 'combat'
+                                ? 'border-rose-400 bg-rose-950/35 shadow-[0_0_12px_rgba(244,63,94,0.2)]'
+                                : 'border-sky-400 bg-slate-900 shadow-[0_0_12px_rgba(56,189,248,0.2)]'
+                              : 'border-slate-800 bg-slate-900/75 hover:border-slate-700'
+                        }`}
                       >
-                        <Swords className="w-4 h-4" />
-                        Start Battle
-                      </button>
-                    </div>
-                  ) : (
-                    /* 4 Equipped Exploration Abilities (STR / AGI / VIT / END) */
-                    <div className="space-y-2.5 pt-2 border-t border-slate-800">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold text-white">
-                          Use Exploration Ability on &ldquo;{selectedChallenge.title}&rdquo; (Keys 1–4)
-                        </span>
-                        <span
-                          className={`font-mono font-semibold ${
-                            STAT_LABELS[selectedChallenge.focusStat].colorClass
-                          }`}
-                        >
-                          Best Stat: {STAT_LABELS[selectedChallenge.focusStat].abbr}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-400">
-                        Each attempt consumes its matching attribute&apos;s stamina bar — even if it fails.
-                      </p>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {activeRun.equippedExplorationAbilities.map((ab, idx) => {
-                          const statMeta = STAT_LABELS[ab.stat];
-                          const statVal = activeRun.stats.effectiveStats[ab.stat];
-                          const curStam = activeRun.playerStamina[ab.stat];
-                          const maxStam = activeRun.playerMaxStamina[ab.stat];
-                          const momentum = getAttributeStaminaState(curStam, maxStam);
-                          const chancePct = Math.round(
-                            estimateExplorationChance(activeRun, selectedChallenge, ab) * 100
-                          );
-                          const isMatch = ab.stat === selectedChallenge.focusStat;
-                          const canAfford = curStam >= ab.staminaCost;
-
-                          return (
-                            <button
-                              key={ab.id}
-                              type="button"
-                              disabled={!canAfford || activeRun.status !== 'exploring'}
-                              onClick={() =>
-                                handleUseExplorationAbility(selectedChallenge.id, ab.id)
-                              }
-                              className={`min-h-[84px] text-left rounded-xl border p-3 space-y-1 transition-colors disabled:opacity-40 ${
-                                isMatch
-                                  ? 'border-sky-400/70 bg-sky-500/12 hover:bg-sky-500/20'
-                                  : 'border-slate-800 bg-slate-950/80 hover:border-sky-400/40'
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
+                              ch.cleared
+                                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                : ch.type === 'combat'
+                                  ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                                  : `${st.borderClass} ${st.bgClass} ${st.textClass}`
+                            }`}
+                          >
+                            {ch.cleared ? (
+                              <CheckCircle2 className="h-4 w-4" />
+                            ) : ch.monster?.isBoss ? (
+                              <Crown className="h-4 w-4 text-amber-300" />
+                            ) : ch.type === 'combat' ? (
+                              <Skull className="h-4 w-4" />
+                            ) : (
+                              <StIcon className="h-4 w-4" />
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <p
+                              className={`truncate text-xs font-black ${
+                                ch.cleared ? 'text-emerald-200 line-through decoration-emerald-500/60' : 'text-white'
                               }`}
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-semibold text-sm text-white truncate">
-                                  <span className="font-mono text-xs text-slate-400 mr-1.5">
+                              {ch.monster ? ch.monster.name : ch.title}
+                            </p>
+                            <div className="mt-0.5 flex items-center gap-2 text-[11px] font-bold tabular-nums">
+                              {ch.cleared ? (
+                                <span className="inline-flex items-center gap-1 text-emerald-400">
+                                  <Lock className="h-3 w-3" />
+                                  Claimed
+                                </span>
+                              ) : (
+                                <>
+                                  <span className={`inline-flex items-center gap-0.5 ${st.textClass}`}>
+                                    <StIcon className="h-3 w-3" />
+                                    {st.abbr}
+                                  </span>
+                                  {ch.monster ? (
+                                    <span className="inline-flex items-center gap-0.5 text-rose-300">
+                                      <Heart className="h-3 w-3" />
+                                      {ch.monster.hp}
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-0.5 text-slate-400">
+                                      <AlertTriangle className="h-3 w-3 text-rose-400" />
+                                      {ch.hazardDamage}
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {!ch.cleared && (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-1 text-xs font-black tabular-nums text-amber-300">
+                            <Coins className="h-3 w-3" />
+                            {ch.goldReward}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Action Bar for Selected Challenge */}
+                {selectedChallenge ? (
+                  selectedChallenge.type === 'combat' && selectedChallenge.monster ? (
+                    <button
+                      type="button"
+                      disabled={activeRun.status !== 'exploring'}
+                      onClick={() => handleEngageCombat(selectedChallenge.id)}
+                      className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-600 to-rose-500 text-sm font-black text-white shadow-[0_0_20px_rgba(244,63,94,0.35)] transition hover:brightness-110 active:scale-[0.99]"
+                    >
+                      <Swords className="h-4 w-4" />
+                      <span>Battle {selectedChallenge.monster.name}</span>
+                    </button>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {activeRun.equippedExplorationAbilities.map((ab, idx) => {
+                        const st = STAT_VISUAL[ab.stat];
+                        const StIcon = st.Icon;
+                        const chancePct = Math.round(
+                          estimateExplorationChance(activeRun, selectedChallenge, ab) * 100
+                        );
+                        const isMatched = ab.stat === selectedChallenge.focusStat;
+                        const canAfford = activeRun.playerStamina[ab.stat] >= ab.staminaCost;
+                        const effects = getExplorationAbilityEffects(ab);
+
+                        return (
+                          <button
+                            key={ab.id}
+                            type="button"
+                            disabled={!canAfford || activeRun.status !== 'exploring'}
+                            onClick={() =>
+                              handleUseExplorationAbility(selectedChallenge.id, ab.id)
+                            }
+                            className={`flex min-h-[58px] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
+                              !canAfford
+                                ? 'cursor-not-allowed border-slate-800 bg-slate-950/60 opacity-45'
+                                : isMatched
+                                  ? `${st.borderClass} bg-slate-900 ring-1 ring-inset ring-white/15 hover:brightness-115 active:scale-[0.99]`
+                                  : 'border-slate-800 bg-slate-900/75 hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <span
+                                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${st.borderClass} ${st.bgClass} ${st.textClass}`}
+                              >
+                                <StIcon className="h-4 w-4" />
+                              </span>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[10px] font-black text-slate-500">
                                     [{idx + 1}]
                                   </span>
-                                  {ab.name}
-                                </span>
-                                <span
-                                  className={`font-mono text-xs font-bold shrink-0 ${statMeta.colorClass}`}
-                                >
-                                  {statMeta.abbr} {statVal}
-                                </span>
+                                  <span className="truncate text-xs font-black text-white">
+                                    {ab.name}
+                                  </span>
+                                </div>
+                                <div className="mt-1 flex items-center gap-2">
+                                  {effects.map((ef, i) => (
+                                    <EffectBadgeChip key={i} badge={ef} />
+                                  ))}
+                                </div>
                               </div>
-                              <p className="text-[11px] text-slate-300 leading-snug">
-                                {summarizeExplorationAbility(ab)}
-                              </p>
-                              <div className="flex items-center justify-between text-[11px] font-mono tabular-nums pt-0.5">
-                                <span className={canAfford ? statMeta.colorClass : 'text-rose-400'}>
-                                  {canAfford
-                                    ? `-${ab.staminaCost} ${statMeta.abbr} STA`
-                                    : `Need ${ab.staminaCost} ${statMeta.abbr} STA`}
-                                </span>
-                                <span
-                                  className={
-                                    chancePct >= 70
-                                      ? 'text-emerald-300 font-semibold'
-                                      : chancePct >= 45
-                                        ? 'text-amber-300 font-semibold'
-                                        : 'text-rose-300 font-semibold'
-                                  }
-                                >
-                                  {chancePct}%{isMatch ? ' · Match' : ''}
-                                  {momentum === 'fresh'
-                                    ? ' (+8%)'
-                                    : momentum === 'fatigued'
-                                      ? ' (-10%)'
-                                      : ''}
-                                </span>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
+                            </div>
+
+                            <div className="flex shrink-0 flex-col items-end tabular-nums">
+                              <span
+                                className={`inline-flex items-center gap-0.5 text-xs font-black ${
+                                  chancePct >= 75
+                                    ? 'text-emerald-300'
+                                    : chancePct >= 50
+                                      ? 'text-amber-300'
+                                      : 'text-rose-300'
+                                }`}
+                              >
+                                <Target className="h-3 w-3" />
+                                {chancePct}%
+                              </span>
+                              <span
+                                className={`mt-0.5 inline-flex items-center gap-0.5 text-[11px] font-bold ${
+                                  canAfford ? st.textClass : 'text-rose-400'
+                                }`}
+                              >
+                                <Zap className="h-2.5 w-2.5" />
+                                {ab.staminaCost}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   )
                 ) : (
-                  <div className="rounded-xl border border-emerald-400/35 bg-emerald-950/20 p-4 text-xs text-emerald-200">
-                    All challenges in {currentTile?.name} are cleared! Tap any highlighted adjacent
-                    tile on the dungeon map to advance deeper into Gate {activeRun.depth}.
-                  </div>
-                )}
-
-                {/* Chamber Recovery Option (when stamina is depleted) */}
-                {activeRun.status === 'exploring' && (
-                  <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-400">
-                      Running low on stamina? Rest in the chamber at the cost of Gate miasma HP.
+                  <div className="flex items-center justify-between rounded-xl border border-emerald-500/25 bg-emerald-950/20 px-3.5 py-2.5 text-xs font-bold text-emerald-200">
+                    <span className="inline-flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      Room Cleared — Select an adjacent tile
                     </span>
-                    <button
-                      type="button"
-                      disabled={!anyStaminaUsed}
-                      onClick={handleRestInChamber}
-                      className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-amber-400/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-35 text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5"
-                    >
-                      <Wind className="w-3.5 h-3.5" />
-                      Rest in Chamber (+35% All STA · -{miasmaRestCost} HP)
-                    </button>
+                    <Footprints className="h-4 w-4 text-emerald-400" />
                   </div>
                 )}
               </div>
             )}
 
-            {/* Combat & Exploration Log */}
-            <div className="system-window rounded-2xl p-4 space-y-2">
-              <h3 className="text-xs font-mono text-sky-300">System Dungeon Log</h3>
-              <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1 text-xs leading-relaxed">
-                {activeRun.log.map((entry) => (
+            {/* Compact 3-Line Combat / Action Ticker */}
+            <div className="rounded-xl border border-slate-800/80 bg-slate-950/80 px-3 py-2">
+              <div className="space-y-1">
+                {activeRun.log.slice(0, 3).map((entry, idx) => (
                   <p
                     key={entry.id}
-                    className={
+                    className={`truncate text-xs ${idx === 0 ? 'font-semibold' : 'opacity-65'} ${
                       entry.tone === 'loot'
                         ? 'text-amber-300'
                         : entry.tone === 'enemy'
@@ -1560,705 +1721,727 @@ export const DungeonView: React.FC<Props> = ({
                           : entry.tone === 'heal'
                             ? 'text-emerald-300'
                             : entry.tone === 'player'
-                              ? 'text-sky-200'
+                              ? 'text-sky-300'
                               : 'text-slate-300'
-                    }
+                    }`}
                   >
                     {entry.text}
                   </p>
                 ))}
               </div>
             </div>
-          </aside>
+          </div>
         </div>
       </div>
     );
   }
 
-  // =========================================================
-  // DUNGEON HUB: GATES, 8-SLOT ABILITIES, GOLD STORE & GEAR
-  // =========================================================
+  // =========================================================================
+  // GATE HUB VIEW (Themed Portal Art + Icon-First Game Dashboard)
+  // =========================================================================
   const selectedTheme = getGateThemeForDepth(selectedDepth);
+  const selectedVisual = getDungeonThemeVisualForDepth(selectedDepth);
   const selectedSavedGate = savedGates[selectedDepth];
-  const depthSet = new Set<number>();
-  for (let d = 1; d <= maxUnlockedDepth; d += 1) {
-    depthSet.add(d);
-  }
-  for (const key of Object.keys(savedGates)) {
-    const n = Number(key);
-    if (Number.isInteger(n) && n >= 1) depthSet.add(n);
-  }
-  const availableDepths = Array.from(depthSet).sort((a, b) => a - b);
-  const ownedShopItems = DUNGEON_SHOP_ITEMS.filter(
-    (item) => item.category !== 'consumable' && dungeon.ownedShopItemIds.includes(item.id)
+  const hasPausedRun = Boolean(selectedSavedGate?.activeRun);
+  const selectedClaimedCount = selectedSavedGate?.claimedChallengeIds?.length ?? 0;
+  const selectedTotalChallenges = selectedSavedGate?.totalChallengeCount ?? 0;
+  const selectedFullyClaimed =
+    Boolean(selectedSavedGate?.cleared) &&
+    selectedTotalChallenges > 0 &&
+    selectedClaimedCount >= selectedTotalChallenges;
+
+  const selectableDepths = (() => {
+    const set = new Set<number>();
+    for (let d = 1; d <= maxUnlockedDepth; d++) set.add(d);
+    for (const dStr of Object.keys(savedGates)) set.add(Number(dStr));
+    return Array.from(set).sort((a, b) => a - b);
+  })();
+
+  const hubHpPct = Math.max(
+    0,
+    Math.min(100, Math.round((accountVitals.hp / Math.max(1, accountVitals.maxHp)) * 100))
   );
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      {/* Left: Hunter Combat & Effective Stats Profile */}
-      <aside className="lg:col-span-4 system-window system-corner rounded-2xl p-5 sm:p-6 space-y-5">
-        <div className="flex items-center gap-4">
-          <HunterAvatar
-            avatar={profile.avatar}
-            level={profile.level}
-            username={profile.username}
-            size="md"
-          />
-          <div className="min-w-0 space-y-0.5">
-            <p className="text-xs font-mono text-sky-300">{hunterRank.title}</p>
-            <h2 className="font-display text-xl font-bold text-white truncate">
-              {profile.username}
-            </h2>
-            <p className="font-mono text-sm font-bold tabular-nums text-amber-300 inline-flex items-center gap-1.5 pt-1">
-              <Coins className="w-4 h-4" />
-              {dungeon.gold.toLocaleString()} Gold
-            </p>
+    <div className="space-y-4">
+      {/* Top Game Resource & Navigation Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-950/90 px-4 py-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-sky-400/50 bg-sky-500/15 text-base font-black text-sky-300">
+            {hunterRank.rank}
+          </div>
+          <div className="flex items-center gap-4 text-sm font-black tabular-nums">
+            <span className="inline-flex items-center gap-1.5 text-amber-300" title="Gold">
+              <Coins className="h-4 w-4" />
+              {dungeon.gold.toLocaleString()}
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-emerald-300" title="Highest Gate Cleared">
+              <Trophy className="h-4 w-4" />
+              {dungeon.highestGateCleared}
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-rose-300" title="Total Enemies Slain">
+              <Skull className="h-4 w-4" />
+              {dungeon.totalMonstersSlain}
+            </span>
           </div>
         </div>
 
-        {/* 4 Effective Exercise + Gear Stats & Attribute Stamina Caps */}
-        <div className="pt-3 border-t border-slate-800 space-y-2">
-          <div className="space-y-0.5">
-            <p className="text-xs font-semibold text-slate-300">
-              In-Game Stats &amp; Stamina Pools
-            </p>
-            <p className="text-[10px] font-mono text-slate-400">
-              STR→ATK · AGI→Crit/Dodge · VIT→HP/DEF · END→All STA
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
-            {STAT_ORDER.map((statKey) => {
-              const eff = combatStats.effectiveStats[statKey];
-              const bonus = combatStats.gearStatBonuses[statKey];
-              const stamCap = combatStats.maxStamina[statKey];
-              return (
+        <div className="flex items-center gap-1.5">
+          {(
+            [
+              { id: 'gates', label: 'Gates', Icon: Compass },
+              { id: 'abilities', label: 'Skills', Icon: Sparkles },
+              { id: 'store', label: 'Store', Icon: ShoppingBag },
+              { id: 'loadout', label: 'Gear', Icon: Backpack },
+            ] as const
+          ).map((tab) => {
+            const TabIcon = tab.Icon;
+            const active = hubTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setHubTab(tab.id)}
+                className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${
+                  active
+                    ? 'border-sky-400/60 bg-sky-500/20 text-white'
+                    : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                }`}
+              >
+                <TabIcon className="h-4 w-4" />
+                <span className="hidden sm:inline">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {hubNotice && (
+        <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 px-3.5 py-2.5 text-xs font-semibold text-sky-200">
+          {hubNotice}
+        </div>
+      )}
+
+      {/* TAB 1: GATES PORTAL + ACCOUNT VITALS */}
+      {hubTab === 'gates' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {/* LEFT: Selected Gate 16:9 Artwork Stage + Gate Grid */}
+          <div className="space-y-4 lg:col-span-8">
+            <div
+              className="relative overflow-hidden rounded-2xl border bg-slate-950"
+              style={{
+                borderColor: `${selectedVisual.accentHex}55`,
+                backgroundImage: selectedVisual.gradientFallback,
+              }}
+            >
+              <img
+                src={selectedVisual.imageUrl}
+                alt={selectedTheme.realmName}
+                referrerPolicy="no-referrer"
+                className="h-56 w-full object-cover opacity-80 sm:h-64"
+              />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/55 to-transparent" />
+
+              {/* Top Overlay: Rank & Clear Emblem */}
+              <div className="absolute inset-x-0 top-0 flex items-center justify-between p-4">
                 <div
-                  key={statKey}
-                  className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 space-y-0.5"
+                  className="flex h-11 w-11 items-center justify-center rounded-xl border-2 bg-slate-950/85 text-lg font-black backdrop-blur-sm"
+                  style={{
+                    borderColor: selectedVisual.accentHex,
+                    color: selectedVisual.accentHex,
+                    boxShadow: `0 0 18px ${selectedVisual.accentHex}44`,
+                  }}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className={`font-semibold ${STAT_LABELS[statKey].colorClass}`}>
-                      {STAT_LABELS[statKey].abbr}
-                    </span>
-                    <span className="text-white font-bold">
-                      {eff}
-                      {bonus > 0 && (
-                        <span className="text-sky-400 text-[10px] font-normal ml-1">
-                          (+{bonus})
-                        </span>
+                  {selectedTheme.rank}
+                </div>
+
+                {selectedSavedGate?.cleared && (
+                  <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/50 bg-emerald-950/85 px-3 py-1.5 text-xs font-black text-emerald-300 backdrop-blur-sm">
+                    <Trophy className="h-4 w-4" />
+                    {selectedFullyClaimed ? '100% Claimed' : 'Boss Cleared'}
+                  </span>
+                )}
+              </div>
+
+              {/* Bottom Overlay: Gate Title, Icon Metrics & Primary Enter CTA */}
+              <div className="absolute inset-x-0 bottom-0 p-4 sm:p-5">
+                <div className="flex flex-wrap items-end justify-between gap-4">
+                  <div>
+                    <h2 className="text-xl font-black tracking-tight text-white sm:text-2xl">
+                      Gate {selectedDepth} · {selectedTheme.realmName}
+                    </h2>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-3.5 text-xs font-bold tabular-nums text-slate-200">
+                      <span className="inline-flex items-center gap-1 text-rose-300" title="Gate Boss">
+                        <Crown className="h-3.5 w-3.5 text-amber-300" />
+                        {selectedSavedGate?.bossName ?? selectedTheme.boss.name}
+                      </span>
+                      {selectedSavedGate && (
+                        <>
+                          <span className="inline-flex items-center gap-1 text-sky-300" title="Rooms">
+                            <MapIcon className="h-3.5 w-3.5" />
+                            {selectedSavedGate.discoveredTileIds?.length ?? 1}/
+                            {selectedSavedGate.tileCount}
+                          </span>
+                          {selectedTotalChallenges > 0 && (
+                            <span
+                              className="inline-flex items-center gap-1 text-emerald-300"
+                              title="One-Time Challenges Claimed"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              {selectedClaimedCount}/{selectedTotalChallenges}
+                            </span>
+                          )}
+                          {selectedSavedGate.bestTurns > 0 && (
+                            <span className="inline-flex items-center gap-1 text-slate-300" title="Best Turns">
+                              <Footprints className="h-3.5 w-3.5" />
+                              {selectedSavedGate.bestTurns}
+                            </span>
+                          )}
+                        </>
                       )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={enteringGate || busy || accountVitals.hp <= 0}
+                      onClick={() =>
+                        void startGateRun(selectedDepth, hasPausedRun ? 'resume' : 'enter')
+                      }
+                      className="inline-flex h-12 items-center gap-2 rounded-xl px-5 text-sm font-black text-slate-950 shadow-lg transition hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+                      style={{
+                        backgroundColor: selectedVisual.accentHex,
+                        boxShadow: `0 0 24px ${selectedVisual.accentHex}55`,
+                      }}
+                    >
+                      <Swords className="h-4 w-4" />
+                      <span>
+                        {enteringGate
+                          ? 'Opening...'
+                          : hasPausedRun
+                            ? 'Resume Gate'
+                            : selectedSavedGate?.cleared
+                              ? selectedFullyClaimed
+                                ? 'Revisit Gate'
+                                : 'Explore Leftovers'
+                              : `Enter Gate ${selectedDepth}`}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Gate Selector Grid (with themed art strips & account progress) */}
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
+              {selectableDepths.map((depth) => {
+                const vis = getDungeonThemeVisualForDepth(depth);
+                const saved = savedGates[depth];
+                const isSelected = depth === selectedDepth;
+                const claimed = saved?.claimedChallengeIds?.length ?? 0;
+                const total = saved?.totalChallengeCount ?? 0;
+                const isPaused = Boolean(saved?.activeRun);
+
+                return (
+                  <button
+                    key={depth}
+                    type="button"
+                    onClick={() => setSelectedDepth(depth)}
+                    className={`group relative overflow-hidden rounded-xl border text-left transition ${
+                      isSelected
+                        ? 'scale-[1.01] border-white/60 shadow-lg'
+                        : 'border-slate-800 hover:border-slate-600'
+                    }`}
+                    style={{
+                      backgroundImage: vis.gradientFallback,
+                      borderColor: isSelected ? vis.accentHex : undefined,
+                    }}
+                  >
+                    <img
+                      src={vis.imageUrl}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="h-16 w-full object-cover opacity-55 transition duration-200 group-hover:scale-105 group-hover:opacity-75"
+                    />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/60 to-transparent" />
+
+                    <div className="relative z-10 -mt-12 p-2.5">
+                      <div className="flex items-center justify-between">
+                        <span
+                          className="rounded px-1.5 py-0.5 text-[10px] font-black"
+                          style={{
+                            color: vis.accentHex,
+                            backgroundColor: 'rgba(2, 6, 23, 0.85)',
+                          }}
+                        >
+                          {vis.rank}
+                        </span>
+                        {saved?.cleared ? (
+                          <Trophy className="h-3.5 w-3.5 text-emerald-400" />
+                        ) : isPaused ? (
+                          <PauseCircle className="h-3.5 w-3.5 text-sky-400" />
+                        ) : null}
+                      </div>
+                      <p className="mt-2 text-xs font-black text-white">Gate {depth}</p>
+                      <div className="mt-0.5 flex items-center justify-between text-[10px] font-bold tabular-nums text-slate-300">
+                        <span className="truncate">{vis.realmName.split(' ')[0]}</span>
+                        {total > 0 && (
+                          <span className="text-emerald-300">
+                            {claimed}/{total}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* RIGHT: Account Vitals, Quick Potions & Icon Combat Stats */}
+          <div className="space-y-3 lg:col-span-4">
+            <div className="rounded-2xl border border-slate-800 bg-slate-950/90 p-4">
+              <div className="flex items-center gap-3">
+                <div className="h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
+                  <HunterAvatar
+                    avatar={profile.avatar}
+                    level={profile.level}
+                    username={profile.username}
+                    size="sm"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between">
+                    <span className="truncate text-sm font-black text-white">
+                      {profile.username}
+                    </span>
+                    <span className="text-xs font-black tabular-nums text-sky-300">
+                      Lv.{profile.level}
                     </span>
                   </div>
-                  <p className="text-[10px] text-slate-400">{stamCap} {STAT_LABELS[statKey].abbr} STA</p>
+
+                  {/* Account HP Bar */}
+                  <div className="mt-2">
+                    <div className="flex items-center justify-between text-xs font-bold tabular-nums">
+                      <span className="inline-flex items-center gap-1 text-rose-300">
+                        <Heart className="h-3.5 w-3.5" />
+                        HP
+                      </span>
+                      <span className={accountVitals.hp <= 0 ? 'text-rose-400' : 'text-white'}>
+                        {accountVitals.hp}/{accountVitals.maxHp}
+                      </span>
+                    </div>
+                    <div className="mt-1 h-2 overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-rose-600 to-rose-400 transition-all"
+                        style={{ width: `${hubHpPct}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 4 Shared Attribute Stamina Bars */}
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                {STAT_ORDER.map((statKey) => {
+                  const vis = STAT_VISUAL[statKey];
+                  const StatIcon = vis.Icon;
+                  const cur = accountVitals.stamina[statKey];
+                  const max = accountVitals.maxStamina[statKey];
+                  const pct = Math.max(0, Math.min(100, Math.round((cur / Math.max(1, max)) * 100)));
+                  return (
+                    <div
+                      key={statKey}
+                      className="rounded-xl border border-slate-800/90 bg-slate-900/75 px-2.5 py-2"
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-bold tabular-nums">
+                        <span className={`inline-flex items-center gap-1 ${vis.textClass}`}>
+                          <StatIcon className="h-3.5 w-3.5" />
+                          {vis.abbr}
+                        </span>
+                        <span className="text-slate-200">
+                          {cur}/{max}
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className={`h-full rounded-full ${vis.barClass}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Hub Quick Potions */}
+              <div className="mt-3 grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy || dungeon.healthPotions <= 0 || accountVitals.hp >= accountVitals.maxHp}
+                  onClick={() => void handleHubPotion('health')}
+                  className="flex h-11 flex-col items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/10 text-[11px] font-bold text-rose-200 hover:bg-rose-500/20 disabled:opacity-40"
+                >
+                  <span className="inline-flex items-center gap-1 tabular-nums">
+                    <FlaskConical className="h-3 w-3 text-rose-400" />×{dungeon.healthPotions}
+                  </span>
+                  <span className="text-[10px] text-rose-300/80">+45% HP</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    busy ||
+                    dungeon.greaterHealthPotions <= 0 ||
+                    accountVitals.hp >= accountVitals.maxHp
+                  }
+                  onClick={() => void handleHubPotion('greater_health')}
+                  className="flex h-11 flex-col items-center justify-center rounded-xl border border-pink-500/30 bg-pink-500/10 text-[11px] font-bold text-pink-200 hover:bg-pink-500/20 disabled:opacity-40"
+                >
+                  <span className="inline-flex items-center gap-1 tabular-nums">
+                    <Heart className="h-3 w-3 text-pink-400" />×{dungeon.greaterHealthPotions}
+                  </span>
+                  <span className="text-[10px] text-pink-300/80">+85% HP</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    busy ||
+                    dungeon.staminaPotions <= 0 ||
+                    !isAnyStaminaBelowMax(accountVitals.stamina, accountVitals.maxStamina)
+                  }
+                  onClick={() => void handleHubPotion('stamina')}
+                  className="flex h-11 flex-col items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-[11px] font-bold text-sky-200 hover:bg-sky-500/20 disabled:opacity-40"
+                >
+                  <span className="inline-flex items-center gap-1 tabular-nums">
+                    <Zap className="h-3 w-3 text-sky-400" />×{dungeon.staminaPotions}
+                  </span>
+                  <span className="text-[10px] text-sky-300/80">+60% STA</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Icon-First Combat Attributes Grid */}
+            <div className="rounded-2xl border border-slate-800 bg-slate-950/90 p-3.5">
+              <div className="grid grid-cols-4 gap-2">
+                {STAT_ORDER.map((statKey) => {
+                  const vis = STAT_VISUAL[statKey];
+                  const StatIcon = vis.Icon;
+                  const total = combatStats.effectiveStats[statKey];
+                  const gear = combatStats.gearStatBonuses[statKey];
+                  return (
+                    <div
+                      key={statKey}
+                      title={`${vis.abbr}: ${total} (${gear > 0 ? `+${gear} gear` : 'base'})`}
+                      className="flex flex-col items-center rounded-xl border border-slate-800/80 bg-slate-900/75 py-2"
+                    >
+                      <StatIcon className={`h-4 w-4 ${vis.textClass}`} />
+                      <span className="mt-1 text-sm font-black tabular-nums text-white">
+                        {total}
+                      </span>
+                      {gear > 0 && (
+                        <span className="text-[10px] font-bold tabular-nums text-emerald-400">
+                          +{gear}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="mt-2.5 grid grid-cols-4 gap-2 border-t border-slate-800/80 pt-2.5 text-center text-xs font-bold tabular-nums">
+                <div title="Attack">
+                  <Swords className="mx-auto h-3.5 w-3.5 text-rose-400" />
+                  <span className="mt-0.5 block text-white">{combatStats.attack}</span>
+                </div>
+                <div title="Defense">
+                  <Shield className="mx-auto h-3.5 w-3.5 text-emerald-400" />
+                  <span className="mt-0.5 block text-white">{combatStats.defense}</span>
+                </div>
+                <div title="Crit Chance">
+                  <Crosshair className="mx-auto h-3.5 w-3.5 text-sky-400" />
+                  <span className="mt-0.5 block text-white">
+                    {Math.round(combatStats.critChance * 100)}%
+                  </span>
+                </div>
+                <div title="Dodge Chance">
+                  <Wind className="mx-auto h-3.5 w-3.5 text-cyan-400" />
+                  <span className="mt-0.5 block text-white">
+                    {Math.round(combatStats.dodgeChance * 100)}%
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: SKILLS (4 Exploration + 4 Combat Loadout) */}
+      {hubTab === 'abilities' && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAbilityCategoryTab('exploration')}
+                className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-4 text-xs font-bold ${
+                  abilityCategoryTab === 'exploration'
+                    ? 'border-sky-400/60 bg-sky-500/20 text-white'
+                    : 'border-slate-800 bg-slate-950 text-slate-400'
+                }`}
+              >
+                <Compass className="h-4 w-4" />
+                Explore (4)
+              </button>
+              <button
+                type="button"
+                onClick={() => setAbilityCategoryTab('combat')}
+                className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-4 text-xs font-bold ${
+                  abilityCategoryTab === 'combat'
+                    ? 'border-rose-400/60 bg-rose-500/20 text-white'
+                    : 'border-slate-800 bg-slate-950 text-slate-400'
+                }`}
+              >
+                <Swords className="h-4 w-4" />
+                Combat (4)
+              </button>
+            </div>
+            <span className="text-xs font-bold tabular-nums text-slate-400">
+              Lv.{profile.level}
+            </span>
+          </div>
+
+          {/* Equipped 4-Slot Strip */}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {(abilityCategoryTab === 'exploration' ? equippedExploration : equippedCombat).map(
+              (ab, idx) => {
+                const st = STAT_VISUAL[ab.stat];
+                const StIcon = st.Icon;
+                const effects =
+                  abilityCategoryTab === 'exploration'
+                    ? getExplorationAbilityEffects(ab)
+                    : getCombatAbilityEffects(ab);
+                return (
+                  <div
+                    key={ab.id}
+                    className={`rounded-xl border p-3 ${st.borderClass} bg-slate-950/90`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className={`inline-flex items-center gap-1 text-xs font-black ${st.textClass}`}>
+                        <StIcon className="h-3.5 w-3.5" />[{idx + 1}] {st.abbr}
+                      </span>
+                      <span className="inline-flex items-center gap-0.5 text-[11px] font-bold tabular-nums text-amber-300">
+                        <Zap className="h-3 w-3" />
+                        {ab.staminaCost}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 truncate text-xs font-black text-white">{ab.name}</p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                      {effects.map((ef, i) => (
+                        <EffectBadgeChip key={i} badge={ef} />
+                      ))}
+                    </div>
+                  </div>
+                );
+              }
+            )}
+          </div>
+
+          {/* Unlockable Skill Catalog */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            {(abilityCategoryTab === 'exploration'
+              ? EXPLORATION_ABILITIES
+              : COMBAT_ABILITIES
+            ).map((ab) => {
+              const st = STAT_VISUAL[ab.stat];
+              const StIcon = st.Icon;
+              const unlocked = profile.level >= ab.unlockLevel;
+              const isEquipped = (
+                abilityCategoryTab === 'exploration' ? equippedExploration : equippedCombat
+              ).some((e) => e.id === ab.id);
+              const effects =
+                abilityCategoryTab === 'exploration'
+                  ? getExplorationAbilityEffects(ab)
+                  : getCombatAbilityEffects(ab);
+
+              return (
+                <div
+                  key={ab.id}
+                  className={`flex flex-col justify-between rounded-xl border p-3 ${
+                    isEquipped
+                      ? `${st.borderClass} bg-slate-900`
+                      : unlocked
+                        ? 'border-slate-800 bg-slate-950/90'
+                        : 'border-slate-900 bg-slate-950/50 opacity-55'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <span className={`inline-flex items-center gap-1 text-xs font-black ${st.textClass}`}>
+                        <StIcon className="h-3.5 w-3.5" />
+                        {st.abbr}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold tabular-nums text-slate-400">
+                        <Zap className="h-3 w-3 text-amber-300" />
+                        {ab.staminaCost}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-sm font-black text-white">{ab.name}</p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                      {effects.map((ef, i) => (
+                        <EffectBadgeChip key={i} badge={ef} />
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={busy || !unlocked || isEquipped}
+                    onClick={() => void handleEquipAbility(ab.id)}
+                    className={`mt-3 flex h-9 w-full items-center justify-center gap-1.5 rounded-lg text-xs font-bold transition ${
+                      isEquipped
+                        ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : unlocked
+                          ? 'bg-sky-500 text-slate-950 hover:bg-sky-400'
+                          : 'border border-slate-800 bg-slate-900 text-slate-500'
+                    }`}
+                  >
+                    {isEquipped ? (
+                      <>
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Equipped
+                      </>
+                    ) : unlocked ? (
+                      'Equip'
+                    ) : (
+                      <>
+                        <Lock className="h-3.5 w-3.5" />
+                        Lv.{ab.unlockLevel}
+                      </>
+                    )}
+                  </button>
                 </div>
               );
             })}
           </div>
         </div>
+      )}
 
-        {/* Derived Combat Attributes */}
-        <div className="grid grid-cols-2 gap-2.5 pt-3 border-t border-slate-800 text-xs">
-          <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 flex items-center justify-between">
-            <span className="text-slate-400">Max HP</span>
-            <span className="font-mono font-bold tabular-nums text-rose-300">
-              {combatStats.maxHp}
-            </span>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 flex items-center justify-between">
-            <span className="text-slate-400">Crit / Dodge</span>
-            <span className="font-mono font-bold tabular-nums text-sky-300">
-              {Math.round(combatStats.critChance * 100)}% / {Math.round(combatStats.dodgeChance * 100)}%
-            </span>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 flex items-center justify-between">
-            <span className="text-slate-400">Attack</span>
-            <span className="font-mono font-bold tabular-nums text-white">
-              {combatStats.attack}
-            </span>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 flex items-center justify-between">
-            <span className="text-slate-400">Defense</span>
-            <span className="font-mono font-bold tabular-nums text-white">
-              {combatStats.defense}
-            </span>
-          </div>
+      {/* TAB 3: STORE */}
+      {hubTab === 'store' && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {DUNGEON_SHOP_ITEMS.map((item) => {
+            const owned =
+              item.category !== 'consumable' && dungeon.ownedShopItemIds.includes(item.id);
+            const equipped =
+              dungeon.equippedShopWeaponId === item.id ||
+              dungeon.equippedShopArmorId === item.id ||
+              dungeon.equippedAccessoryId === item.id;
+            const bonusEntries = getStatBonusEntries(item.statBonus);
+            const canAfford = dungeon.gold >= item.cost;
+
+            return (
+              <div
+                key={item.id}
+                className="flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-950/90 p-4"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-black text-white">{item.name}</span>
+                    <span className="inline-flex items-center gap-1 text-xs font-black tabular-nums text-amber-300">
+                      <Coins className="h-3.5 w-3.5" />
+                      {item.cost}
+                    </span>
+                  </div>
+
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    {item.effect?.healPercent && (
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-rose-500/15 px-2 py-1 text-xs font-bold text-rose-300">
+                        <Heart className="h-3.5 w-3.5" />+{Math.round(item.effect.healPercent * 100)}%
+                      </span>
+                    )}
+                    {item.effect?.staminaPercent && (
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 px-2 py-1 text-xs font-bold text-sky-300">
+                        <Zap className="h-3.5 w-3.5" />+{Math.round(item.effect.staminaPercent * 100)}%
+                      </span>
+                    )}
+                    {bonusEntries.map(({ key, value }) => {
+                      const vis = STAT_VISUAL[key];
+                      const StatIcon = vis.Icon;
+                      return (
+                        <span
+                          key={key}
+                          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold ${vis.bgClass} ${vis.textClass}`}
+                        >
+                          <StatIcon className="h-3.5 w-3.5" />+{value}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={busy || (owned ? equipped : !canAfford)}
+                  onClick={() =>
+                    owned ? void handleEquipShopItem(item.id) : void handleBuyItem(item.id)
+                  }
+                  className={`mt-4 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl text-xs font-black transition ${
+                    equipped
+                      ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : owned
+                        ? 'border border-sky-500/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                        : canAfford
+                          ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                          : 'border border-slate-800 bg-slate-900 text-slate-500'
+                  }`}
+                >
+                  {equipped ? 'Equipped' : owned ? 'Equip' : `Buy · ${item.cost}`}
+                </button>
+              </div>
+            );
+          })}
         </div>
+      )}
 
-        {/* Active Equipped Gear Summary */}
-        <div className="pt-3 border-t border-slate-800 space-y-2 text-xs">
+      {/* TAB 4: GEAR LOADOUT */}
+      {hubTab === 'loadout' && (
+        <div className="rounded-2xl border border-slate-800 bg-slate-950/90 p-4">
           <div className="flex items-center justify-between">
-            <span className="font-semibold text-slate-300">Active Gear</span>
+            <h3 className="text-sm font-black text-white">Active Loadout</h3>
             <button
               type="button"
               onClick={onOpenArmory}
-              className="text-sky-300 hover:text-sky-200 font-medium"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 text-xs font-bold text-sky-200 hover:bg-sky-500/25"
             >
-              Change Quest Gear
+              <Shield className="h-3.5 w-3.5" />
+              Armory
             </button>
           </div>
-          <div className="space-y-1.5 text-slate-300">
-            <p className="flex justify-between gap-2">
-              <span className="text-slate-500">Weapon</span>
-              <span className="font-medium text-right truncate">{combatStats.activeWeaponName}</span>
-            </p>
-            <p className="flex justify-between gap-2">
-              <span className="text-slate-500">Armor</span>
-              <span className="font-medium text-right truncate">{combatStats.activeArmorName}</span>
-            </p>
-            <p className="flex justify-between gap-2">
-              <span className="text-slate-500">Cloak</span>
-              <span className="font-medium text-right truncate">{combatStats.activeCloakName}</span>
-            </p>
-            <p className="flex justify-between gap-2">
-              <span className="text-slate-500">Accessory</span>
-              <span className="font-medium text-right truncate">
-                {combatStats.activeAccessoryName}
-              </span>
-            </p>
-          </div>
-        </div>
-
-        {/* Consumable Pouch */}
-        <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-800 text-center text-xs font-mono tabular-nums">
-          <div>
-            <p className="text-base font-bold text-rose-300">{dungeon.healthPotions}</p>
-            <p className="text-[11px] font-sans text-slate-400">HP Potions</p>
-          </div>
-          <div>
-            <p className="text-base font-bold text-rose-200">{dungeon.greaterHealthPotions}</p>
-            <p className="text-[11px] font-sans text-slate-400">Elixirs</p>
-          </div>
-          <div>
-            <p className="text-base font-bold text-sky-300">{dungeon.staminaPotions}</p>
-            <p className="text-[11px] font-sans text-slate-400">Stamina</p>
-          </div>
-        </div>
-      </aside>
-
-      {/* Right: Gate Portal Selector, 8-Slot Ability Loadout, Gold Store & Gear Bag */}
-      <section className="lg:col-span-8 system-window system-corner rounded-2xl p-5 sm:p-6 space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
-          <div>
-            <p className="text-xs font-mono text-sky-300">
-              Highest Gate Cleared: {dungeon.highestGateCleared} · Monsters Slain:{' '}
-              {dungeon.totalMonstersSlain}
-            </p>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold text-white mt-0.5">
-              Dungeon Gates
-            </h1>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-900 border border-slate-800">
-            {(
-              [
-                ['gates', 'Enter Gate', Swords],
-                ['abilities', 'Abilities (8)', Sparkles],
-                ['store', 'Gold Store', ShoppingBag],
-                ['loadout', 'Gear Bag', Package],
-              ] as const
-            ).map(([id, label, Icon]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  setHubTab(id);
-                  setHubNotice('');
-                }}
-                className={`min-h-[38px] px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                  hubTab === id
-                    ? 'bg-sky-500 text-slate-950 font-semibold'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {hubNotice && (
-          <div className="rounded-xl border border-sky-400/35 bg-sky-500/10 px-4 py-2.5 text-xs text-sky-100">
-            {hubNotice}
-          </div>
-        )}
-
-        {/* TAB 1: GATE SELECTOR (SAVED PER-USER GATES & RE-ENTRY) */}
-        {hubTab === 'gates' && (
-          <div className="space-y-5">
-            <div className="rounded-xl border border-sky-400/30 bg-slate-950/75 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <p className="text-xs font-mono text-sky-300">
-                  Gate {selectedDepth} · {selectedSavedGate?.gateRank ?? selectedTheme.rank}-Rank Realm
-                  {selectedSavedGate?.cleared
-                    ? ` · Cleared ×${selectedSavedGate.clearCount}`
-                    : selectedSavedGate?.activeRun
-                      ? ' · Run In Progress'
-                      : selectedSavedGate
-                        ? ' · Saved Layout'
-                        : ' · Unexplored Gate'}
-                </p>
-                <h2 className="font-display text-xl font-bold text-white">
-                  {selectedSavedGate?.realmName ?? selectedTheme.realmName}
-                </h2>
-                <p className="text-xs text-slate-400">
-                  Boss:{' '}
-                  <span className="text-slate-200 font-medium">
-                    {selectedSavedGate?.bossName ?? selectedTheme.boss.name}
-                  </span>
-                  {selectedSavedGate
-                    ? ` · ${selectedSavedGate.tileCount} tiles saved`
-                    : ' · Randomly generated & saved upon entry'}
-                  {selectedSavedGate && selectedSavedGate.bestTurns > 0
-                    ? ` · Best ${selectedSavedGate.bestTurns} turns`
-                    : ''}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {selectedSavedGate?.activeRun ? (
-                  <>
-                    <button
-                      type="button"
-                      disabled={enteringGate || busy}
-                      onClick={() => void startGateRun(selectedDepth, 'resume')}
-                      className="min-h-[46px] px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
-                    >
-                      <Swords className="w-4 h-4" />
-                      Resume Gate {selectedDepth}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={enteringGate || busy}
-                      onClick={() => void startGateRun(selectedDepth, 'restart')}
-                      className="min-h-[46px] px-4 py-2.5 rounded-xl border border-slate-700 hover:border-sky-400/50 disabled:opacity-50 text-slate-200 font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Restart
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={enteringGate || busy}
-                    onClick={() => void startGateRun(selectedDepth, 'enter')}
-                    className="min-h-[46px] px-6 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
-                  >
-                    <Swords className="w-4 h-4" />
-                    {enteringGate
-                      ? 'Opening Gate...'
-                      : selectedSavedGate
-                        ? `Re-Enter Gate ${selectedDepth}`
-                        : `Enter Gate ${selectedDepth}`}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Active 4+4 Equipped Abilities Snapshot */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-slate-800 bg-slate-950/65 p-3.5 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-200">
-                    Equipped Exploration (4)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAbilityCategoryTab('exploration');
-                      setHubTab('abilities');
-                    }}
-                    className="text-sky-300 hover:text-sky-200 font-medium"
-                  >
-                    Edit
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 text-xs">
-                  {equippedExploration.map((ab) => (
-                    <div
-                      key={ab.id}
-                      className="rounded-lg border border-slate-800/90 bg-slate-900/60 px-2.5 py-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-1 font-mono text-[10px]">
-                        <span className={`font-bold ${STAT_LABELS[ab.stat].colorClass}`}>
-                          {STAT_LABELS[ab.stat].abbr}
-                        </span>
-                        <span className="text-slate-400">-{ab.staminaCost} STA</span>
-                      </div>
-                      <p className="text-slate-200 font-medium truncate">{ab.name}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-800 bg-slate-950/65 p-3.5 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-200">Equipped Combat (4)</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAbilityCategoryTab('combat');
-                      setHubTab('abilities');
-                    }}
-                    className="text-sky-300 hover:text-sky-200 font-medium"
-                  >
-                    Edit
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 text-xs">
-                  {equippedCombat.map((ab) => (
-                    <div
-                      key={ab.id}
-                      className="rounded-lg border border-slate-800/90 bg-slate-900/60 px-2.5 py-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-1 font-mono text-[10px]">
-                        <span className={`font-bold ${STAT_LABELS[ab.stat].colorClass}`}>
-                          {STAT_LABELS[ab.stat].abbr}
-                        </span>
-                        <span className="text-slate-400">-{ab.staminaCost} STA</span>
-                      </div>
-                      <p className="text-slate-200 font-medium truncate">{ab.name}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Gate Depth Selector (Saved & Unlocked Gates) */}
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-slate-300">
-                  Saved &amp; Unlocked Gates (Re-enter any cleared Gate)
-                </span>
-                <span className="text-slate-400">
-                  Clear Gate {maxUnlockedDepth} to unlock Gate {maxUnlockedDepth + 1}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
-                {availableDepths.map((d) => {
-                  const theme = getGateThemeForDepth(d);
-                  const saved = savedGates[d];
-                  const cleared = Boolean(saved?.cleared || d <= dungeon.highestGateCleared);
-                  const hasInProgress = Boolean(saved?.activeRun);
-                  const active = d === selectedDepth;
-                  return (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => setSelectedDepth(d)}
-                      className={`min-h-[68px] rounded-xl border p-2.5 flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                        active
-                          ? 'border-sky-400 bg-sky-500/20 text-white'
-                          : hasInProgress
-                            ? 'border-amber-400/50 bg-amber-500/10 text-amber-100 hover:border-amber-300'
-                            : cleared
-                              ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-100 hover:border-emerald-400/60'
-                              : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-sky-400/40'
-                      }`}
-                    >
-                      <span className="font-mono text-sm font-bold tabular-nums">Gate {d}</span>
-                      <span className="text-[11px] font-mono text-slate-400">
-                        {saved?.gateRank ?? theme.rank}-Rank
-                      </span>
-                      <span
-                        className={`text-[10px] font-mono ${
-                          hasInProgress
-                            ? 'text-amber-300'
-                            : cleared
-                              ? 'text-emerald-300'
-                              : saved
-                                ? 'text-sky-300'
-                                : 'text-slate-500'
-                        }`}
-                      >
-                        {hasInProgress
-                          ? 'In Progress'
-                          : cleared
-                            ? saved && saved.clearCount > 0
-                              ? `Cleared ×${saved.clearCount}`
-                              : 'Cleared'
-                            : saved
-                              ? 'Saved Map'
-                              : 'New'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 2: 8-SLOT ABILITY LOADOUT (4 EXPLORATION + 4 COMBAT) */}
-        {hubTab === 'abilities' && (
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs text-slate-300">
-                Equip <span className="text-white font-semibold">4 Exploration</span> and{' '}
-                <span className="text-white font-semibold">4 Combat</span> abilities (1 per stat).
-                Level up through exercises to unlock stronger tiers.
-              </p>
-
-              <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-900 border border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setAbilityCategoryTab('exploration')}
-                  className={`min-h-[34px] px-3 py-1 rounded-md text-xs font-medium transition-colors ${
-                    abilityCategoryTab === 'exploration'
-                      ? 'bg-sky-500 text-slate-950 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
+          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              { label: 'Weapon', name: combatStats.activeWeaponName, Icon: Sword, color: 'text-rose-300' },
+              { label: 'Armor', name: combatStats.activeArmorName, Icon: Shield, color: 'text-emerald-300' },
+              { label: 'Cloak', name: combatStats.activeCloakName, Icon: Wind, color: 'text-sky-300' },
+              { label: 'Accessory', name: combatStats.activeAccessoryName, Icon: Sparkles, color: 'text-amber-300' },
+            ].map((slot) => {
+              const SlotIcon = slot.Icon;
+              return (
+                <div
+                  key={slot.label}
+                  className="rounded-xl border border-slate-800 bg-slate-900/80 p-3"
                 >
-                  Exploration (4)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAbilityCategoryTab('combat')}
-                  className={`min-h-[34px] px-3 py-1 rounded-md text-xs font-medium transition-colors ${
-                    abilityCategoryTab === 'combat'
-                      ? 'bg-sky-500 text-slate-950 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Combat (4)
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-4">
-              {STAT_ORDER.map((statKey) => {
-                const statMeta = STAT_LABELS[statKey];
-                const list = (
-                  abilityCategoryTab === 'exploration' ? EXPLORATION_ABILITIES : COMBAT_ABILITIES
-                ).filter((ab) => ab.stat === statKey);
-                const activeIds =
-                  abilityCategoryTab === 'exploration'
-                    ? equippedExploration.map((a) => a.id)
-                    : equippedCombat.map((a) => a.id);
-
-                return (
-                  <div key={statKey} className="space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className={`font-mono font-bold ${statMeta.colorClass}`}>
-                        {statMeta.abbr} · {statMeta.name} Slot
-                      </span>
-                      <span className="font-mono text-slate-400 tabular-nums">
-                        Effective {statMeta.abbr}: {combatStats.effectiveStats[statKey]}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                      {list.map((ab) => {
-                        const unlocked = profile.level >= ab.unlockLevel;
-                        const isEquipped = activeIds.includes(ab.id);
-
-                        return (
-                          <div
-                            key={ab.id}
-                            className={`rounded-xl border p-3.5 flex flex-col justify-between gap-3 ${
-                              isEquipped
-                                ? 'border-sky-400 bg-sky-500/15'
-                                : unlocked
-                                  ? 'border-slate-800 bg-slate-950/75'
-                                  : 'border-slate-800/60 bg-slate-950/40 opacity-70'
-                            }`}
-                          >
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between gap-2">
-                                <h3 className="text-sm font-semibold text-white">{ab.name}</h3>
-                                <span className="text-[11px] font-mono text-slate-400">
-                                  Lv.{ab.unlockLevel}
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-slate-400 leading-relaxed">
-                                {ab.description}
-                              </p>
-                              <p className="text-[11px] font-mono text-sky-300 pt-0.5">
-                                {ab.category === 'exploration'
-                                  ? summarizeExplorationAbility(ab)
-                                  : summarizeCombatAbility(ab)}
-                                {' · -'}
-                                {ab.staminaCost} {statMeta.abbr} STA
-                              </p>
-                            </div>
-
-                            <button
-                              type="button"
-                              disabled={busy || !unlocked || isEquipped}
-                              onClick={() => void handleEquipAbility(ab.id)}
-                              className={`w-full min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
-                                isEquipped
-                                  ? 'border border-sky-400/50 bg-sky-500/20 text-sky-200 cursor-default'
-                                  : unlocked
-                                    ? 'bg-sky-500 hover:bg-sky-400 text-slate-950'
-                                    : 'border border-slate-800 bg-slate-900/70 text-slate-500 cursor-not-allowed'
-                              }`}
-                            >
-                              {isEquipped
-                                ? 'Equipped'
-                                : unlocked
-                                  ? 'Equip'
-                                  : `Unlock at Lv.${ab.unlockLevel}`}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* TAB 3: IN-GAME GOLD STORE */}
-        {hubTab === 'store' && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Spend Dungeon Gold on potions and gear that boosts your Gate stats.</span>
-              <span className="font-mono font-bold text-amber-300 tabular-nums">
-                {dungeon.gold.toLocaleString()} Gold
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {DUNGEON_SHOP_ITEMS.map((item) => {
-                const owned =
-                  item.category !== 'consumable' && dungeon.ownedShopItemIds.includes(item.id);
-                const canAfford = dungeon.gold >= item.cost;
-                const statEntries = getStatBonusEntries(item.statBonus);
-
-                return (
-                  <div
-                    key={item.id}
-                    className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 flex flex-col justify-between gap-3"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <p className="text-[11px] font-mono text-sky-300 capitalize">
-                            {item.category}
-                          </p>
-                          <h3 className="text-sm font-semibold text-white">{item.name}</h3>
-                        </div>
-                        <span className="font-mono text-xs font-bold text-amber-300 tabular-nums shrink-0">
-                          {item.cost}g
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-400 leading-relaxed">{item.description}</p>
-                      {statEntries.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5 text-[11px] font-mono tabular-nums">
-                          {statEntries.map(({ key, value }) => (
-                            <span key={key} className={`font-semibold ${STAT_LABELS[key].colorClass}`}>
-                              +{value} {STAT_LABELS[key].abbr}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={busy || owned || !canAfford}
-                      onClick={() => void handleBuyItem(item.id)}
-                      className={`w-full min-h-[40px] rounded-lg text-xs font-semibold transition-colors ${
-                        owned
-                          ? 'border border-emerald-400/35 bg-emerald-500/10 text-emerald-300 cursor-default'
-                          : canAfford
-                            ? 'bg-sky-500 hover:bg-sky-400 text-slate-950'
-                            : 'border border-slate-800 bg-slate-900/80 text-slate-500 cursor-not-allowed'
-                      }`}
-                    >
-                      {owned ? 'Owned' : canAfford ? `Buy for ${item.cost}g` : 'Not Enough Gold'}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* TAB 4: GEAR BAG */}
-        {hubTab === 'loadout' && (
-          <div className="space-y-5">
-            <div className="rounded-xl border border-sky-400/30 bg-slate-950/75 p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <p className="text-sm font-semibold text-white">Exercise Quest Weapons &amp; Armor</p>
-                <p className="text-xs text-slate-400">
-                  Complete daily workouts and special quests to unlock high-tier gear whose STR,
-                  AGI, VIT, and END bonuses scale directly 1:1 into your attributes, combat stats,
-                  and stamina pools.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenArmory}
-                className="min-h-[40px] px-4 py-2 rounded-lg border border-sky-400/50 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                <Shield className="w-3.5 h-3.5" />
-                Open Quest Armory
-              </button>
-            </div>
-
-            <div className="space-y-2.5">
-              <h3 className="text-xs font-semibold text-slate-300">Owned Store Equipment</h3>
-              {ownedShopItems.length === 0 ? (
-                <p className="text-xs text-slate-400 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-                  No store equipment purchased yet. Earn Gold inside Gates and visit the Gold Store.
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {ownedShopItems.map((item) => {
-                    const isEquipped =
-                      dungeon.equippedShopWeaponId === item.id ||
-                      dungeon.equippedShopArmorId === item.id ||
-                      dungeon.equippedAccessoryId === item.id;
-                    const statEntries = getStatBonusEntries(item.statBonus);
-
-                    return (
-                      <div
-                        key={item.id}
-                        className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 flex items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0 space-y-0.5">
-                          <p className="text-[11px] font-mono text-sky-300 capitalize">
-                            {item.category}
-                          </p>
-                          <p className="text-sm font-semibold text-white truncate">{item.name}</p>
-                          {statEntries.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono tabular-nums">
-                              {statEntries.map(({ key, value }) => (
-                                <span
-                                  key={key}
-                                  className={`font-semibold ${STAT_LABELS[key].colorClass}`}
-                                >
-                                  +{value} {STAT_LABELS[key].abbr}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          disabled={busy || isEquipped}
-                          onClick={() => void handleEquipShop(item.id)}
-                          className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold shrink-0 ${
-                            isEquipped
-                              ? 'border border-sky-400/40 bg-sky-500/15 text-sky-200 cursor-default'
-                              : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
-                          }`}
-                        >
-                          {isEquipped ? 'Equipped' : 'Equip'}
-                        </button>
-                      </div>
-                    );
-                  })}
+                  <span className={`inline-flex items-center gap-1 text-[11px] font-bold ${slot.color}`}>
+                    <SlotIcon className="h-3.5 w-3.5" />
+                    {slot.label}
+                  </span>
+                  <p className="mt-1 truncate text-sm font-black text-white">{slot.name}</p>
                 </div>
-              )}
-            </div>
+              );
+            })}
           </div>
-        )}
-      </section>
+        </div>
+      )}
     </div>
   );
 };

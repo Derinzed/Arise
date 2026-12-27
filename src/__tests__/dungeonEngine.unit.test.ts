@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyDailyVitalsRegenIfNeeded,
   applyDungeonRunOutcome,
   attemptExplorationChallenge,
   canLeaveCurrentTile,
@@ -10,6 +11,7 @@ import {
   estimateExplorationChance,
   executeCombatAbilityTurn,
   executeCombatCatchBreath,
+  extractPersistentGateProgress,
   extractSavedGateActiveRun,
   generateDungeonRun,
   getCurrentTile,
@@ -17,9 +19,11 @@ import {
   isTileCleared,
   moveToAdjacentTile,
   purchaseDungeonShopItem,
+  resolveAccountDungeonVitals,
   restInDungeonChamber,
   startTileCombat,
   useDungeonPotion,
+  useHubDungeonPotion,
 } from '../lib/dungeonEngine';
 import { createInitialHunterProfile } from '../lib/profileMigration';
 import { applyXpAndProgression } from '../lib/progressionEngine';
@@ -101,9 +105,19 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     expect(gateRecord.activeRun).not.toBeNull();
 
     const snapshot = extractSavedGateActiveRun(afterStep);
-    const resumed = generateDungeonRun(profile, 2, {
+    const syncedProfile = {
+      ...profile,
+      dungeon: {
+        ...getNormalizedDungeonProgress(profile),
+        currentHp: afterStep.playerHp,
+        currentStamina: { ...afterStep.playerStamina },
+        lastVitalsRegenDate: '2026-12-26',
+      },
+    };
+    const resumed = generateDungeonRun(syncedProfile, 2, {
       seed: gateRecord.seed,
       savedRun: snapshot,
+      todayDateKey: '2026-12-26',
     });
 
     expect(resumed.challengesCleared).toBe(1);
@@ -478,5 +492,142 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     if ('next' in buyRing) {
       expect(buyRing.next.equippedAccessoryId).toBe('shop_vitality_ring');
     }
+  });
+
+  it('shares account-wide HP & 4-attribute Stamina across all Gates, supports Hub potions, and regenerates 100% at 00:00 each morning', () => {
+    const baseProfile = createInitialHunterProfile('hunter_vitals', 'shared_vitals_hero');
+    const maxStats = computePlayerCombatStats(baseProfile);
+
+    // Day 1: Enter Gate 1, lose HP & stamina, save outcome
+    const day1 = '2026-12-26';
+    const gate1 = generateDungeonRun(baseProfile, 1, { seed: 3030, todayDateKey: day1 });
+    expect(gate1.playerHp).toBe(maxStats.maxHp);
+    expect(gate1.playerStamina).toEqual(maxStats.maxStamina);
+
+    const batteredGate1 = {
+      ...gate1,
+      playerHp: 42,
+      playerStamina: { str: 5, agi: 12, vit: 18, end: 9 },
+      status: 'victory' as const,
+    };
+    const afterGate1Dungeon = applyDungeonRunOutcome(
+      getNormalizedDungeonProgress(baseProfile),
+      batteredGate1,
+      day1
+    );
+    expect(afterGate1Dungeon.currentHp).toBe(42);
+    expect(afterGate1Dungeon.currentStamina).toEqual({ str: 5, agi: 12, vit: 18, end: 9 });
+    expect(afterGate1Dungeon.lastVitalsRegenDate).toBe(day1);
+
+    // Same day: entering Gate 2 starts with the exact shared account HP & 4 Stamina bars
+    const profileAfterGate1 = { ...baseProfile, dungeon: afterGate1Dungeon };
+    const gate2SameDay = generateDungeonRun(profileAfterGate1, 2, {
+      seed: 4040,
+      todayDateKey: day1,
+    });
+    expect(gate2SameDay.playerHp).toBe(42);
+    expect(gate2SameDay.playerStamina).toEqual({ str: 5, agi: 12, vit: 18, end: 9 });
+
+    // Same day: Hub potion heals account-wide HP before entering another Gate
+    const hubHeal = useHubDungeonPotion(profileAfterGate1, 'health', day1);
+    expect('next' in hubHeal).toBe(true);
+    if ('next' in hubHeal) {
+      expect(hubHeal.next.currentHp).toBeGreaterThan(42);
+      expect(hubHeal.next.healthPotions).toBe(afterGate1Dungeon.healthPotions - 1);
+
+      const healedProfile = { ...baseProfile, dungeon: hubHeal.next };
+      const sameDayCheck = applyDailyVitalsRegenIfNeeded(healedProfile, day1);
+      expect(sameDayCheck.regened).toBe(false);
+
+      // Next morning (00:00 rollover -> 2026-12-27): HP & all 4 Stamina bars restore to 100%
+      const day2 = '2026-12-27';
+      const morningVitals = resolveAccountDungeonVitals(healedProfile, day2);
+      expect(morningVitals.needsMorningRegen).toBe(true);
+      expect(morningVitals.isNewMorning).toBe(true);
+      expect(morningVitals.hp).toBe(maxStats.maxHp);
+      expect(morningVitals.stamina).toEqual(maxStats.maxStamina);
+
+      const morningRegen = applyDailyVitalsRegenIfNeeded(healedProfile, day2);
+      expect(morningRegen.regened).toBe(true);
+      expect(morningRegen.isNewMorning).toBe(true);
+      expect(morningRegen.dungeon.currentHp).toBe(maxStats.maxHp);
+      expect(morningRegen.dungeon.currentStamina).toEqual(maxStats.maxStamina);
+      expect(morningRegen.dungeon.lastVitalsRegenDate).toBe(day2);
+
+      // Resuming a paused Gate snapshot after 00:00 morning regen uses the restored 100% account vitals
+      const pausedSnapshot = extractSavedGateActiveRun(batteredGate1);
+      const resumedNextMorning = generateDungeonRun(
+        { ...baseProfile, dungeon: morningRegen.dungeon },
+        1,
+        { seed: 3030, savedRun: pausedSnapshot, todayDateKey: day2 }
+      );
+      expect(resumedNextMorning.playerHp).toBe(maxStats.maxHp);
+      expect(resumedNextMorning.playerStamina).toEqual(maxStats.maxStamina);
+    }
+  });
+
+  it('persists account-bound cleared challenges & explored tiles across re-entries and prevents collecting rewards twice', () => {
+    const profile = createInitialHunterProfile('hunter_perm', 'permanent_crawler');
+    const firstRun = generateDungeonRun(profile, 1, { seed: 778899, todayDateKey: '2026-12-26' });
+    const startTile = getCurrentTile(firstRun)!;
+    const expCh = startTile.challenges.find((c) => c.type === 'exploration')!;
+    const matchAb = firstRun.equippedExplorationAbilities.find((a) => a.stat === expCh.focusStat)!;
+
+    // Clear 1 exploration challenge on Entrance
+    const afterClear = attemptExplorationChallenge(firstRun, expCh.id, matchAb.id, () => 0.05).state;
+    expect(afterClear.goldCollected).toBeGreaterThan(0);
+
+    // Move to an adjacent tile to discover more rooms
+    const adj = [
+      { x: firstRun.playerPos.x + 1, y: firstRun.playerPos.y },
+      { x: firstRun.playerPos.x - 1, y: firstRun.playerPos.y },
+      { x: firstRun.playerPos.x, y: firstRun.playerPos.y + 1 },
+      { x: firstRun.playerPos.x, y: firstRun.playerPos.y - 1 },
+    ].find((pt) => afterClear.grid[pt.y]?.[pt.x] !== null)!;
+    const afterMove = moveToAdjacentTile(afterClear, adj.x, adj.y).state;
+
+    // Extract permanent account-bound gate progress & simulate Boss clear saved to Firestore
+    const persistent = extractPersistentGateProgress(afterMove);
+    expect(persistent.claimedChallengeIds).toContain(expCh.id);
+    expect(persistent.visitedTileIds).toContain(`tile_${adj.x}_${adj.y}`);
+    expect(persistent.discoveredTileIds.length).toBeGreaterThanOrEqual(2);
+    expect(persistent.totalChallengeCount).toBeGreaterThanOrEqual(8);
+
+    // Re-enter the already-cleared Gate (with NO activeRun snapshot!)
+    const reEntered = generateDungeonRun(profile, 1, {
+      seed: 778899,
+      persistentGate: {
+        cleared: true,
+        claimedChallengeIds: persistent.claimedChallengeIds,
+        discoveredTileIds: persistent.discoveredTileIds,
+        visitedTileIds: persistent.visitedTileIds,
+      },
+      todayDateKey: '2026-12-26',
+    });
+
+    expect(reEntered.alreadyCleared).toBe(true);
+    // Previously cleared Entrance challenge MUST remain visible & marked cleared (never hidden/wiped)
+    const reStartTile = getCurrentTile(reEntered)!;
+    const reExpCh = reStartTile.challenges.find((c) => c.id === expCh.id)!;
+    expect(reExpCh.cleared).toBe(true);
+    // Previously visited neighbor tile stays visited & revealed
+    expect(reEntered.grid[adj.y][adj.x]!.visited).toBe(true);
+    expect(reEntered.grid[adj.y][adj.x]!.revealed).toBe(true);
+    // Boss challenge is permanently locked cleared on an already-cleared gate (even for legacy saves)
+    const bossTile = reEntered.grid[reEntered.bossPos.y][reEntered.bossPos.x]!;
+    const bossChallenge = bossTile.challenges.find((c) => c.monster?.isBoss)!;
+    expect(bossChallenge.cleared).toBe(true);
+    expect(bossChallenge.monster!.hp).toBe(0);
+
+    // Attempting an already-claimed exploration challenge or Boss fight yields ZERO duplicate rewards
+    const retryExp = attemptExplorationChallenge(reEntered, expCh.id, matchAb.id, () => 0.01).state;
+    expect(retryExp.goldCollected).toBe(0);
+    expect(retryExp.turnsElapsed).toBe(reEntered.turnsElapsed);
+
+    const retryBoss = startTileCombat(
+      { ...reEntered, playerPos: reEntered.bossPos },
+      bossChallenge.id
+    ).state;
+    expect(retryBoss.activeCombatChallengeId).toBeNull();
   });
 });

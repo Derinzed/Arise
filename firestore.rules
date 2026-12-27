@@ -151,7 +151,8 @@ service cloud.firestore {
           'gold', 'highestGateCleared', 'totalMonstersSlain', 'totalRuns',
           'healthPotions', 'greaterHealthPotions', 'staminaPotions',
           'ownedShopItemIds', 'equippedShopWeaponId', 'equippedShopArmorId', 'equippedAccessoryId',
-          'equippedExplorationAbilityIds', 'equippedCombatAbilityIds'
+          'equippedExplorationAbilityIds', 'equippedCombatAbilityIds',
+          'currentHp', 'currentStamina', 'lastVitalsRegenDate'
         ])
         && d.gold is number && d.gold >= 0 && d.gold <= 100000000
         && d.highestGateCleared is number && d.highestGateCleared >= 0 && d.highestGateCleared <= 10000
@@ -165,7 +166,10 @@ service cloud.firestore {
         && d.equippedShopArmorId is string && d.equippedShopArmorId.size() <= 64
         && d.equippedAccessoryId is string && d.equippedAccessoryId.size() <= 64
         && (!('equippedExplorationAbilityIds' in d) || isValidStringArray(d.equippedExplorationAbilityIds, 4))
-        && (!('equippedCombatAbilityIds' in d) || isValidStringArray(d.equippedCombatAbilityIds, 4));
+        && (!('equippedCombatAbilityIds' in d) || isValidStringArray(d.equippedCombatAbilityIds, 4))
+        && (!('currentHp' in d) || (d.currentHp is number && d.currentHp >= 0 && d.currentHp <= 1000000))
+        && (!('currentStamina' in d) || isValidStaminaMap(d.currentStamina))
+        && (!('lastVitalsRegenDate' in d) || isValidDateString(d.lastVitalsRegenDate));
     }
 
     function isValidSavedGateActiveRun(run) {
@@ -198,6 +202,13 @@ service cloud.firestore {
         && run.tiles[0] is map;
     }
 
+    function isValidGatePersistentProgress(data) {
+      return (!('totalChallengeCount' in data) || (data.totalChallengeCount is number && data.totalChallengeCount >= 0 && data.totalChallengeCount <= 100))
+        && (!('claimedChallengeIds' in data) || isValidStringArray(data.claimedChallengeIds, 100))
+        && (!('discoveredTileIds' in data) || isValidStringArray(data.discoveredTileIds, 25))
+        && (!('visitedTileIds' in data) || isValidStringArray(data.visitedTileIds, 25));
+    }
+
     function isValidSavedGate(data) {
       return data.keys().hasAll([
           'id', 'hunterId', 'depth', 'seed', 'gateRank', 'realmName', 'bossName',
@@ -206,8 +217,10 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'hunterId', 'depth', 'seed', 'gateRank', 'realmName', 'bossName',
-          'tileCount', 'cleared', 'clearCount', 'bestTurns',
-          'lastEnteredAtIso', 'lastClearedAtIso', 'activeRun', 'createdAt', 'updatedAt'
+          'tileCount', 'totalChallengeCount', 'cleared', 'clearCount', 'bestTurns',
+          'lastEnteredAtIso', 'lastClearedAtIso',
+          'claimedChallengeIds', 'discoveredTileIds', 'visitedTileIds',
+          'activeRun', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.hunterId)
@@ -222,6 +235,7 @@ service cloud.firestore {
         && data.bestTurns is number && data.bestTurns >= 0 && data.bestTurns <= 100000
         && data.lastEnteredAtIso is string && data.lastEnteredAtIso.size() <= 40
         && data.lastClearedAtIso is string && data.lastClearedAtIso.size() <= 40
+        && isValidGatePersistentProgress(data)
         && (data.activeRun == null || isValidSavedGateActiveRun(data.activeRun))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -393,6 +407,12 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['dungeon', 'updatedAt'])
             && isValidDungeonMap(incoming().dungeon)
           ) || (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['level', 'stats', 'dungeon', 'updatedAt'])
+            && incoming().level is number && incoming().level >= 1 && incoming().level <= 999
+            && isValidStatsMap(incoming().stats)
+            && (!('dungeon' in incoming()) || incoming().dungeon == null || isValidDungeonMap(incoming().dungeon))
+          ) || (
             isValidHunterProfile(incoming())
             && incoming().uid == existing().uid
             && incoming().createdAt == existing().createdAt
@@ -497,24 +517,31 @@ service cloud.firestore {
             (
               isOwner(hunterId)
               && (
-                // Action 1: Enter/resume/save active run snapshot inside saved gate
+                // Action 1: Enter/resume/save active run snapshot & permanent account-bound gate progress
                 (
-                  incoming().diff(existing()).affectedKeys().hasOnly(['activeRun', 'lastEnteredAtIso', 'updatedAt'])
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'activeRun', 'lastEnteredAtIso',
+                    'claimedChallengeIds', 'discoveredTileIds', 'visitedTileIds', 'totalChallengeCount',
+                    'updatedAt'
+                  ])
                   && (incoming().activeRun == null || isValidSavedGateActiveRun(incoming().activeRun))
-                  && incoming().lastEnteredAtIso is string && incoming().lastEnteredAtIso.size() <= 40
-                ) || (
-                  incoming().diff(existing()).affectedKeys().hasOnly(['activeRun', 'updatedAt'])
-                  && (incoming().activeRun == null || isValidSavedGateActiveRun(incoming().activeRun))
+                  && (!('lastEnteredAtIso' in incoming()) || (incoming().lastEnteredAtIso is string && incoming().lastEnteredAtIso.size() <= 40))
+                  && isValidGatePersistentProgress(incoming())
                 ) ||
-                // Action 2: Record gate victory / clear progress
+                // Action 2: Record gate victory / clear progress & permanent account-bound gate progress
                 (
-                  incoming().diff(existing()).affectedKeys().hasOnly(['cleared', 'clearCount', 'bestTurns', 'lastClearedAtIso', 'activeRun', 'updatedAt'])
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'cleared', 'clearCount', 'bestTurns', 'lastClearedAtIso', 'activeRun',
+                    'claimedChallengeIds', 'discoveredTileIds', 'visitedTileIds', 'totalChallengeCount',
+                    'updatedAt'
+                  ])
                   && incoming().cleared is bool
                   && (!('cleared' in existing()) || !existing().cleared || incoming().cleared == true)
                   && incoming().clearCount is number && incoming().clearCount >= 0 && incoming().clearCount <= 100000
                   && (!('clearCount' in existing()) || incoming().clearCount >= existing().clearCount)
                   && incoming().bestTurns is number && incoming().bestTurns >= 0 && incoming().bestTurns <= 100000
                   && incoming().lastClearedAtIso is string && incoming().lastClearedAtIso.size() <= 40
+                  && isValidGatePersistentProgress(incoming())
                   && (incoming().activeRun == null || isValidSavedGateActiveRun(incoming().activeRun))
                 )
               )

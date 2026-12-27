@@ -122,6 +122,16 @@ export function hydrateHunterProfile(raw: Partial<HunterProfile> & { uid: string
       equippedCombatAbilityIds: Array.isArray(raw.dungeon?.equippedCombatAbilityIds)
         ? raw.dungeon.equippedCombatAbilityIds
         : [...DEFAULT_EQUIPPED_COMBAT_IDS],
+      ...(raw.dungeon?.currentStamina
+        ? {
+            currentStamina: {
+              str: raw.dungeon.currentStamina.str,
+              agi: raw.dungeon.currentStamina.agi,
+              vit: raw.dungeon.currentStamina.vit,
+              end: raw.dungeon.currentStamina.end,
+            },
+          }
+        : {}),
     },
   };
 }

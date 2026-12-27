@@ -13,9 +13,11 @@ import {
   SHOP_ITEM_BY_ID,
 } from '../data/config/dungeon';
 import { GEAR_BY_ID } from '../data/config/gear';
+import { getTodayDateKey } from './dateUtils';
 import { DEFAULT_DUNGEON_PROGRESS } from './profileMigration';
 import type {
   DungeonProgress,
+  DungeonThemeId,
   HunterProfile,
   HunterRank,
   HunterStats,
@@ -148,11 +150,14 @@ export type DungeonRunStatus = 'exploring' | 'victory' | 'defeat';
 export interface DungeonRunState {
   depth: number;
   seed: number;
+  themeId: DungeonThemeId;
   gateRank: HunterRank;
   realmName: string;
   accentHex: string;
   floorHex: string;
   wallHex: string;
+  alreadyCleared: boolean;
+  totalChallengeCount: number;
   gridSize: number;
   grid: Array<Array<DungeonTileNode | null>>;
   playerPos: GridPoint;
@@ -520,6 +525,168 @@ export function computePlayerCombatStats(profile: HunterProfile): PlayerCombatSt
   };
 }
 
+export interface AccountDungeonVitals {
+  hp: number;
+  maxHp: number;
+  stamina: AttributeStamina;
+  maxStamina: AttributeStamina;
+  needsMorningRegen: boolean;
+  isNewMorning: boolean;
+  lastVitalsRegenDate: string;
+}
+
+/**
+ * Resolves the hunter's account-wide Dungeon Health and 4-Attribute Stamina bars shared
+ * across every Gate. Automatically regenerates HP and all 4 Stamina bars to 100% whenever
+ * the local calendar day advances past `lastVitalsRegenDate` (daily 00:00 morning reset).
+ */
+export function resolveAccountDungeonVitals(
+  profile: HunterProfile,
+  todayDateKey: string = getTodayDateKey()
+): AccountDungeonVitals {
+  const stats = computePlayerCombatStats(profile);
+  const dungeon = getNormalizedDungeonProgress(profile);
+  const prevDate =
+    typeof dungeon.lastVitalsRegenDate === 'string' ? dungeon.lastVitalsRegenDate.trim() : '';
+  const hasStoredHp = typeof dungeon.currentHp === 'number' && Number.isFinite(dungeon.currentHp);
+  const storedStam = dungeon.currentStamina;
+  const hasStoredStamina = Boolean(
+    storedStam &&
+      typeof storedStam.str === 'number' &&
+      Number.isFinite(storedStam.str) &&
+      typeof storedStam.agi === 'number' &&
+      Number.isFinite(storedStam.agi) &&
+      typeof storedStam.vit === 'number' &&
+      Number.isFinite(storedStam.vit) &&
+      typeof storedStam.end === 'number' &&
+      Number.isFinite(storedStam.end)
+  );
+
+  const isNewMorning = Boolean(prevDate && prevDate < todayDateKey);
+  const needsMorningRegen =
+    !prevDate || prevDate < todayDateKey || !hasStoredHp || !hasStoredStamina;
+
+  if (needsMorningRegen) {
+    return {
+      hp: stats.maxHp,
+      maxHp: stats.maxHp,
+      stamina: cloneStamina(stats.maxStamina),
+      maxStamina: cloneStamina(stats.maxStamina),
+      needsMorningRegen: true,
+      isNewMorning,
+      lastVitalsRegenDate: todayDateKey,
+    };
+  }
+
+  return {
+    hp: Math.max(0, Math.min(stats.maxHp, Math.round(dungeon.currentHp!))),
+    maxHp: stats.maxHp,
+    stamina: {
+      str: Math.max(0, Math.min(stats.maxStamina.str, Math.round(storedStam!.str))),
+      agi: Math.max(0, Math.min(stats.maxStamina.agi, Math.round(storedStam!.agi))),
+      vit: Math.max(0, Math.min(stats.maxStamina.vit, Math.round(storedStam!.vit))),
+      end: Math.max(0, Math.min(stats.maxStamina.end, Math.round(storedStam!.end))),
+    },
+    maxStamina: cloneStamina(stats.maxStamina),
+    needsMorningRegen: false,
+    isNewMorning: false,
+    lastVitalsRegenDate: prevDate,
+  };
+}
+
+/**
+ * Applies the daily 00:00 morning 100% HP & 4-Attribute Stamina regeneration when needed,
+ * returning the updated DungeonProgress ready to persist to Firestore.
+ */
+export function applyDailyVitalsRegenIfNeeded(
+  profile: HunterProfile,
+  todayDateKey: string = getTodayDateKey()
+): { dungeon: DungeonProgress; regened: boolean; isNewMorning: boolean } {
+  const base = getNormalizedDungeonProgress(profile);
+  const vitals = resolveAccountDungeonVitals(profile, todayDateKey);
+  if (!vitals.needsMorningRegen) {
+    return { dungeon: base, regened: false, isNewMorning: false };
+  }
+  return {
+    dungeon: {
+      ...base,
+      currentHp: vitals.maxHp,
+      currentStamina: cloneStamina(vitals.maxStamina),
+      lastVitalsRegenDate: todayDateKey,
+    },
+    regened: true,
+    isNewMorning: vitals.isNewMorning,
+  };
+}
+
+/**
+ * Drinks a Health, Greater Health, or Stamina potion directly from the Dungeon Hub
+ * to restore account-wide shared vitals between Gates.
+ */
+export function useHubDungeonPotion(
+  profile: HunterProfile,
+  kind: 'health' | 'greater_health' | 'stamina',
+  todayDateKey: string = getTodayDateKey()
+): { next: DungeonProgress; message: string } | { error: string } {
+  const current = getNormalizedDungeonProgress(profile);
+  const vitals = resolveAccountDungeonVitals(profile, todayDateKey);
+
+  if (kind === 'health') {
+    if (current.healthPotions <= 0) return { error: 'No Health Potions remaining.' };
+    if (vitals.hp >= vitals.maxHp) return { error: 'Health is already at 100%.' };
+    const heal = Math.max(15, Math.round(vitals.maxHp * 0.45));
+    const nextHp = Math.min(vitals.maxHp, vitals.hp + heal);
+    return {
+      next: {
+        ...current,
+        healthPotions: current.healthPotions - 1,
+        currentHp: nextHp,
+        currentStamina: cloneStamina(vitals.stamina),
+        lastVitalsRegenDate: todayDateKey,
+      },
+      message: `Drank Health Potion (+${nextHp - vitals.hp} HP).`,
+    };
+  }
+
+  if (kind === 'greater_health') {
+    if (current.greaterHealthPotions <= 0) return { error: 'No Greater Health Elixirs remaining.' };
+    if (vitals.hp >= vitals.maxHp) return { error: 'Health is already at 100%.' };
+    const heal = Math.max(30, Math.round(vitals.maxHp * 0.85));
+    const nextHp = Math.min(vitals.maxHp, vitals.hp + heal);
+    return {
+      next: {
+        ...current,
+        greaterHealthPotions: current.greaterHealthPotions - 1,
+        currentHp: nextHp,
+        currentStamina: cloneStamina(vitals.stamina),
+        lastVitalsRegenDate: todayDateKey,
+      },
+      message: `Drank Greater Health Elixir (+${nextHp - vitals.hp} HP).`,
+    };
+  }
+
+  if (current.staminaPotions <= 0) return { error: 'No Stamina Potions remaining.' };
+  if (!isAnyStaminaBelowMax(vitals.stamina, vitals.maxStamina)) {
+    return { error: 'All 4 Stamina bars are already at 100%.' };
+  }
+
+  const nextStamina = cloneStamina(vitals.stamina);
+  for (const key of STAT_KEYS) {
+    const restore = Math.max(16, Math.round(vitals.maxStamina[key] * 0.6));
+    nextStamina[key] = Math.min(vitals.maxStamina[key], nextStamina[key] + restore);
+  }
+  return {
+    next: {
+      ...current,
+      staminaPotions: current.staminaPotions - 1,
+      currentHp: vitals.hp,
+      currentStamina: nextStamina,
+      lastVitalsRegenDate: todayDateKey,
+    },
+    message: 'Drank Stamina Potion (+60% STR, AGI, VIT & END Stamina).',
+  };
+}
+
 function buildExplorationChallenge(
   id: string,
   depth: number,
@@ -673,17 +840,32 @@ function revealNeighbors(
   return next;
 }
 
+export type PersistentGateProgressInput = Pick<
+  SavedDungeonGate,
+  'cleared' | 'claimedChallengeIds' | 'discoveredTileIds' | 'visitedTileIds'
+>;
+
+export interface PersistentGateProgressSnapshot {
+  claimedChallengeIds: string[];
+  discoveredTileIds: string[];
+  visitedTileIds: string[];
+  totalChallengeCount: number;
+}
+
 export interface GenerateDungeonRunOptions {
   seed?: number;
   rng?: () => number;
   savedRun?: SavedGateActiveRun | null;
+  persistentGate?: PersistentGateProgressInput | null;
+  todayDateKey?: string;
 }
 
 /**
  * Generates a procedural connected 5x5 tile-based Gate dungeon where every tile contains
  * 1 to 4 stat-focused exploration and/or enemy combat challenges.
- * Using a persisted per-user `seed` guarantees re-entering an old Gate reconstructs the exact
- * same map, rooms, and boss, and optionally restores a mid-run `savedRun` snapshot.
+ * Using a persisted per-user `seed` + `persistentGate` guarantees re-entering an old or cleared Gate
+ * reconstructs the exact same map and permanently preserves all previously cleared challenges,
+ * visited/discovered tiles, and one-time rewards.
  */
 export function generateDungeonRun(
   profile: HunterProfile,
@@ -694,16 +876,23 @@ export function generateDungeonRun(
   const theme = getGateThemeForDepth(safeDepth) ?? GATE_THEMES[0];
   const dungeonProg = getNormalizedDungeonProgress(profile);
   const stats = computePlayerCombatStats(profile);
+  const todayKey =
+    rngOrOptions && typeof rngOrOptions === 'object' && rngOrOptions.todayDateKey
+      ? rngOrOptions.todayDateKey
+      : getTodayDateKey();
+  const accountVitals = resolveAccountDungeonVitals(profile, todayKey);
 
   let seed: number;
   let rng: () => number;
   let savedRun: SavedGateActiveRun | null = null;
+  let persistentGate: PersistentGateProgressInput | null = null;
 
   if (typeof rngOrOptions === 'function') {
     seed = 1;
     rng = rngOrOptions;
   } else if (rngOrOptions && typeof rngOrOptions === 'object') {
     savedRun = rngOrOptions.savedRun ?? null;
+    persistentGate = rngOrOptions.persistentGate ?? null;
     if (rngOrOptions.rng) {
       seed = Math.max(1, Math.min(2_147_483_646, Math.floor(rngOrOptions.seed ?? 1)));
       rng = rngOrOptions.rng;
@@ -921,17 +1110,80 @@ export function generateDungeonRun(
 
   let finalGrid = revealNeighbors(grid, startPos);
   let playerPos: GridPoint = startPos;
-  let playerHp = stats.maxHp;
-  let playerStamina: AttributeStamina = cloneStamina(stats.maxStamina);
+  // Health and 4-Attribute Stamina are shared account-wide across all Gates
+  const playerHp = accountVitals.hp;
+  const playerStamina: AttributeStamina = cloneStamina(accountVitals.stamina);
   let goldCollected = 0;
   let monstersSlain = 0;
   let challengesCleared = 0;
   let turnsElapsed = 0;
-  let healthPotions = dungeonProg.healthPotions;
-  let greaterHealthPotions = dungeonProg.greaterHealthPotions;
-  let staminaPotions = dungeonProg.staminaPotions;
-  let openingLog = `Entered Gate ${safeDepth} (${theme.rank}-Rank · ${theme.realmName}). Manage your 4 attribute stamina bars (STR/AGI/VIT/END) and clear at least 1 challenge per tile to reach ${theme.boss.name}.`;
+  const healthPotions = dungeonProg.healthPotions;
+  const greaterHealthPotions = dungeonProg.greaterHealthPotions;
+  const staminaPotions = dungeonProg.staminaPotions;
+  const alreadyCleared = Boolean(persistentGate?.cleared);
 
+  // 1) Permanently apply account-bound gate progress BEFORE any mid-run snapshot so
+  // previously completed challenges and discovered/visited tiles are NEVER lost or re-farmable.
+  if (persistentGate) {
+    const claimedSet = new Set(
+      Array.isArray(persistentGate.claimedChallengeIds) ? persistentGate.claimedChallengeIds : []
+    );
+    const discoveredSet = new Set(
+      Array.isArray(persistentGate.discoveredTileIds) ? persistentGate.discoveredTileIds : []
+    );
+    const visitedSet = new Set(
+      Array.isArray(persistentGate.visitedTileIds) ? persistentGate.visitedTileIds : []
+    );
+
+    for (const row of finalGrid) {
+      for (const tile of row) {
+        if (!tile) continue;
+        if (discoveredSet.has(tile.id)) {
+          tile.revealed = true;
+        }
+        if (visitedSet.has(tile.id)) {
+          tile.visited = true;
+          tile.revealed = true;
+        }
+        for (const ch of tile.challenges) {
+          if (claimedSet.has(ch.id)) {
+            ch.cleared = true;
+            if (ch.monster) ch.monster.hp = 0;
+          }
+          // Legacy safety backfill: if the Gate was cleared before claimedChallengeIds existed,
+          // permanently lock the Boss challenge as claimed so Boss Gold can never be collected twice.
+          if (alreadyCleared && tile.kind === 'boss' && ch.monster?.isBoss) {
+            ch.cleared = true;
+            ch.monster.hp = 0;
+            tile.revealed = true;
+            tile.visited = true;
+          }
+        }
+        // If any challenge on this tile was previously cleared, the tile was definitely visited
+        if (tile.challenges.some((c) => c.cleared)) {
+          tile.visited = true;
+          tile.revealed = true;
+        }
+      }
+    }
+
+    // Ensure orthogonal neighbors of every visited tile stay revealed for clean navigation
+    for (const row of finalGrid) {
+      for (const tile of row) {
+        if (!tile || !tile.visited) continue;
+        for (const nb of getAdjacentCoords(tile.x, tile.y, DUNGEON_GRID_SIZE)) {
+          const nbTile = finalGrid[nb.y]?.[nb.x];
+          if (nbTile) nbTile.revealed = true;
+        }
+      }
+    }
+  }
+
+  let openingLog = alreadyCleared
+    ? `Re-entered conquered Gate ${safeDepth} (${theme.realmName}). Account progress preserved — unclaimed rooms remain available.`
+    : `Entered Gate ${safeDepth} (${theme.rank}-Rank · ${theme.realmName}).`;
+
+  // 2) Union optional active run snapshot (never un-clearing permanently claimed challenges)
   if (savedRun) {
     const snapMap = new Map<string, SavedGateTileSnapshot>();
     for (const ts of savedRun.tiles) {
@@ -942,8 +1194,8 @@ export function generateDungeonRun(
         if (!tile) continue;
         const snap = snapMap.get(tile.id);
         if (!snap) continue;
-        tile.visited = Boolean(snap.visited);
-        tile.revealed = Boolean(snap.revealed);
+        if (snap.visited) tile.visited = true;
+        if (snap.revealed) tile.revealed = true;
         const clearedSet = new Set(snap.clearedChallengeIds);
         for (const ch of tile.challenges) {
           if (clearedSet.has(ch.id)) {
@@ -962,33 +1214,37 @@ export function generateDungeonRun(
     }
     finalGrid = revealNeighbors(finalGrid, playerPos);
 
-    playerHp = Math.max(1, Math.min(stats.maxHp, Math.round(savedRun.playerHp)));
-    playerStamina = {
-      str: Math.max(0, Math.min(stats.maxStamina.str, Math.round(savedRun.playerStamina.str))),
-      agi: Math.max(0, Math.min(stats.maxStamina.agi, Math.round(savedRun.playerStamina.agi))),
-      vit: Math.max(0, Math.min(stats.maxStamina.vit, Math.round(savedRun.playerStamina.vit))),
-      end: Math.max(0, Math.min(stats.maxStamina.end, Math.round(savedRun.playerStamina.end))),
-    };
     goldCollected = Math.max(0, Math.round(savedRun.goldCollected));
     monstersSlain = Math.max(0, Math.round(savedRun.monstersSlain));
     challengesCleared = Math.max(0, Math.round(savedRun.challengesCleared));
     turnsElapsed = Math.max(0, Math.round(savedRun.turnsElapsed));
-    healthPotions = Math.max(0, Math.round(savedRun.healthPotions));
-    greaterHealthPotions = Math.max(0, Math.round(savedRun.greaterHealthPotions));
-    staminaPotions = Math.max(0, Math.round(savedRun.staminaPotions));
 
     const currentTileName = finalGrid[playerPos.y]?.[playerPos.x]?.name ?? 'Gate Chamber';
-    openingLog = `Resumed Gate ${safeDepth} (${theme.rank}-Rank · ${theme.realmName}) at ${currentTileName}.`;
+    openingLog = `Resumed Gate ${safeDepth} at ${currentTileName}.`;
   }
+
+  let totalChallengeCount = 0;
+  let totalClearedNow = 0;
+  for (const row of finalGrid) {
+    for (const tile of row) {
+      if (!tile) continue;
+      totalChallengeCount += tile.challenges.length;
+      totalClearedNow += tile.challenges.filter((c) => c.cleared).length;
+    }
+  }
+  challengesCleared = Math.max(challengesCleared, totalClearedNow);
 
   return {
     depth: safeDepth,
     seed,
+    themeId: theme.id,
     gateRank: theme.rank,
     realmName: theme.realmName,
     accentHex: theme.accentHex,
     floorHex: theme.floorHex,
     wallHex: theme.wallHex,
+    alreadyCleared,
+    totalChallengeCount,
     gridSize: DUNGEON_GRID_SIZE,
     grid: finalGrid,
     playerPos,
@@ -1019,6 +1275,38 @@ export function generateDungeonRun(
       },
     ],
     nextLogId: 2,
+  };
+}
+
+/**
+ * Extracts permanent account-bound Gate progress (all claimed challenges + discovered/visited tiles)
+ * so completed challenges stay marked cleared forever and rewards can only be collected once.
+ */
+export function extractPersistentGateProgress(
+  run: DungeonRunState
+): PersistentGateProgressSnapshot {
+  const claimedChallengeIds: string[] = [];
+  const discoveredTileIds: string[] = [];
+  const visitedTileIds: string[] = [];
+  let totalChallengeCount = 0;
+
+  for (const row of run.grid) {
+    for (const tile of row) {
+      if (!tile) continue;
+      if (tile.revealed) discoveredTileIds.push(tile.id);
+      if (tile.visited) visitedTileIds.push(tile.id);
+      totalChallengeCount += tile.challenges.length;
+      for (const ch of tile.challenges) {
+        if (ch.cleared) claimedChallengeIds.push(ch.id);
+      }
+    }
+  }
+
+  return {
+    claimedChallengeIds,
+    discoveredTileIds,
+    visitedTileIds,
+    totalChallengeCount,
   };
 }
 
@@ -1076,6 +1364,7 @@ export function createSavedGateRecord(
       }
     }
   }
+  const persistent = extractPersistentGateProgress(run);
   return {
     id: getGateDocId(run.depth),
     hunterId,
@@ -1085,11 +1374,15 @@ export function createSavedGateRecord(
     realmName: run.realmName,
     bossName,
     tileCount,
-    cleared: false,
-    clearCount: 0,
+    totalChallengeCount: persistent.totalChallengeCount,
+    cleared: run.alreadyCleared,
+    clearCount: run.alreadyCleared ? 1 : 0,
     bestTurns: 0,
     lastEnteredAtIso: new Date().toISOString(),
     lastClearedAtIso: '',
+    claimedChallengeIds: persistent.claimedChallengeIds,
+    discoveredTileIds: persistent.discoveredTileIds,
+    visitedTileIds: persistent.visitedTileIds,
     activeRun: includeActiveRun ? extractSavedGateActiveRun(run) : null,
   };
 }
@@ -2022,7 +2315,8 @@ export function useDungeonPotion(
  */
 export function applyDungeonRunOutcome(
   current: DungeonProgress,
-  run: DungeonRunState
+  run: DungeonRunState,
+  todayDateKey: string = getTodayDateKey()
 ): DungeonProgress {
   const earnedGold =
     run.status === 'victory' ? run.goldCollected : Math.floor(run.goldCollected * 0.5);
@@ -2039,6 +2333,9 @@ export function applyDungeonRunOutcome(
     healthPotions: run.healthPotions,
     greaterHealthPotions: run.greaterHealthPotions,
     staminaPotions: run.staminaPotions,
+    currentHp: Math.max(0, Math.round(run.playerHp)),
+    currentStamina: cloneStamina(run.playerStamina),
+    lastVitalsRegenDate: todayDateKey,
   };
 }
 
