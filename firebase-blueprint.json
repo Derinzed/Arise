@@ -381,6 +381,19 @@
           "type": "array",
           "description": "Account-bound IDs of visited room tiles inside this Gate."
         },
+        "clearedTileIds": {
+          "type": "array",
+          "description": "Account-bound IDs of room tiles with at least one completed challenge that remain passable for travel on re-entry."
+        },
+        "fullClearRewardClaimed": {
+          "type": "boolean",
+          "description": "True once the hunter has claimed their one-time 100% completion reward for this Gate depth."
+        },
+        "fullClearRewardChoice": {
+          "type": "string",
+          "enum": ["gold_hoard", "supply_cache"],
+          "description": "The reward option chosen when claiming the one-time 100% completion bonus for this Gate depth."
+        },
         "activeRun": {
           "type": "object"
         },

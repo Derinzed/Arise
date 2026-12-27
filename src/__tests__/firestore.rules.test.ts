@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { validatePasswordInput, validateUsernameInput } from '../firebase/authService';
 import { formatFirestoreUserError } from '../firebase/errors';
 import {
+  buildFullClearRewardCommitPayloads,
   buildGateCompletionCommitPayloads,
   sanitizeDungeonProgressForFirestore,
 } from '../firebase/hunterRepository';
@@ -307,6 +308,7 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
     expect(rules).toContain('claimedChallengeIds');
     expect(rules).toContain('discoveredTileIds');
     expect(rules).toContain('visitedTileIds');
+    expect(rules).toContain('clearedTileIds');
     expect(rules).toContain('totalChallengeCount');
 
     const liveGate: SavedDungeonGate = {
@@ -327,10 +329,11 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
       claimedChallengeIds: ['ch_1_1', 'ch_1_boss'],
       discoveredTileIds: ['tile_2_2', 'tile_2_1'],
       visitedTileIds: ['tile_2_2'],
+      clearedTileIds: ['tile_2_2'],
       activeRun: null,
     };
 
-    // Re-entering a cleared gate to claim a leftover side room banks 100% side gold and unions claimedChallengeIds
+    // Re-entering a cleared gate to claim a leftover side room banks 100% side gold and unions claimedChallengeIds + clearedTileIds
     const sideLootExit = buildGateCompletionCommitPayloads({
       liveHunterDungeon: { ...DEFAULT_DUNGEON_PROGRESS, gold: 200, highestGateCleared: 1 },
       fallbackDungeon: DEFAULT_DUNGEON_PROGRESS,
@@ -349,6 +352,7 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
         claimedChallengeIds: ['ch_1_1', 'ch_1_7'],
         discoveredTileIds: ['tile_2_2', 'tile_3_2'],
         visitedTileIds: ['tile_2_2', 'tile_3_2'],
+        clearedTileIds: ['tile_2_2', 'tile_3_2'],
         totalChallengeCount: 16,
       },
       nowIso: '2026-12-26T11:00:00.000Z',
@@ -365,6 +369,129 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
     expect(sideLootExit.committedGate.visitedTileIds).toEqual(
       expect.arrayContaining(['tile_2_2', 'tile_3_2'])
     );
+    expect(sideLootExit.committedGate.clearedTileIds).toEqual(
+      expect.arrayContaining(['tile_2_2', 'tile_3_2'])
+    );
+  });
+
+  it('enforces once-only 100% Gate mastery reward claims in firestore.rules and atomic commit payloads', () => {
+    expect(rules).toContain('fullClearRewardClaimed');
+    expect(rules).toContain('fullClearRewardChoice');
+    expect(rules).toContain("['gold_hoard', 'supply_cache']");
+    expect(rules).toContain(
+      "(!('fullClearRewardClaimed' in existing()) || existing().fullClearRewardClaimed == false)"
+    );
+
+    const liveGate: SavedDungeonGate = {
+      id: 'gate_2',
+      hunterId: 'hunter_master_2',
+      depth: 2,
+      seed: 223344,
+      gateRank: 'E',
+      realmName: 'Arachnid Cavern Gate',
+      bossName: 'Cinder Fang Matriarch',
+      tileCount: 8,
+      totalChallengeCount: 16,
+      cleared: true,
+      clearCount: 1,
+      bestTurns: 18,
+      lastEnteredAtIso: '2026-12-26T10:00:00.000Z',
+      lastClearedAtIso: '2026-12-26T10:20:00.000Z',
+      claimedChallengeIds: ['ch_2_1'],
+      discoveredTileIds: ['tile_2_2'],
+      visitedTileIds: ['tile_2_2'],
+      clearedTileIds: ['tile_2_2'],
+      fullClearRewardClaimed: false,
+      activeRun: null,
+    };
+
+    // Choice 1: Gold Hoard
+    const goldCommit = buildFullClearRewardCommitPayloads({
+      liveHunterDungeon: { ...DEFAULT_DUNGEON_PROGRESS, gold: 100 },
+      fallbackDungeon: DEFAULT_DUNGEON_PROGRESS,
+      liveGate,
+      fallbackGateRecord: liveGate,
+      depth: 2,
+      choiceId: 'gold_hoard',
+      maxHp: 140,
+      maxStamina: { str: 36, agi: 36, vit: 36, end: 36 },
+      todayDateKey: '2026-12-26',
+      nowIso: '2026-12-26T11:00:00.000Z',
+      persistentProgress: {
+        claimedChallengeIds: ['ch_2_1', 'ch_2_16'],
+        discoveredTileIds: ['tile_2_2', 'tile_2_1'],
+        visitedTileIds: ['tile_2_2', 'tile_2_1'],
+        clearedTileIds: ['tile_2_2', 'tile_2_1'],
+        totalChallengeCount: 16,
+      },
+    });
+    expect(goldCommit.nextDungeon.gold).toBe(100 + (90 + 2 * 55));
+    expect(goldCommit.committedGate.fullClearRewardClaimed).toBe(true);
+    expect(goldCommit.committedGate.fullClearRewardChoice).toBe('gold_hoard');
+    expect(goldCommit.gateWrite.mode).toBe('update');
+
+    // Choice 2: Supply Cache (100% vitals + potions)
+    const supplyCommit = buildFullClearRewardCommitPayloads({
+      liveHunterDungeon: {
+        ...DEFAULT_DUNGEON_PROGRESS,
+        healthPotions: 1,
+        greaterHealthPotions: 0,
+        staminaPotions: 1,
+        currentHp: 22,
+        currentStamina: { str: 4, agi: 5, vit: 6, end: 7 },
+      },
+      fallbackDungeon: DEFAULT_DUNGEON_PROGRESS,
+      liveGate,
+      fallbackGateRecord: liveGate,
+      depth: 2,
+      choiceId: 'supply_cache',
+      maxHp: 140,
+      maxStamina: { str: 36, agi: 36, vit: 36, end: 36 },
+      todayDateKey: '2026-12-26',
+      nowIso: '2026-12-26T11:00:00.000Z',
+      persistentProgress: {
+        claimedChallengeIds: ['ch_2_1', 'ch_2_16'],
+        discoveredTileIds: ['tile_2_2'],
+        visitedTileIds: ['tile_2_2'],
+        clearedTileIds: ['tile_2_2'],
+        totalChallengeCount: 16,
+      },
+    });
+    expect(supplyCommit.nextDungeon.currentHp).toBe(140);
+    expect(supplyCommit.nextDungeon.currentStamina).toEqual({
+      str: 36,
+      agi: 36,
+      vit: 36,
+      end: 36,
+    });
+    expect(supplyCommit.nextDungeon.healthPotions).toBe(2);
+    expect(supplyCommit.nextDungeon.greaterHealthPotions).toBe(1);
+    expect(supplyCommit.nextDungeon.staminaPotions).toBe(3);
+    expect(supplyCommit.committedGate.fullClearRewardClaimed).toBe(true);
+    expect(supplyCommit.committedGate.fullClearRewardChoice).toBe('supply_cache');
+
+    // Duplicate claim MUST be rejected when fullClearRewardClaimed is already true
+    expect(() =>
+      buildFullClearRewardCommitPayloads({
+        liveHunterDungeon: DEFAULT_DUNGEON_PROGRESS,
+        fallbackDungeon: DEFAULT_DUNGEON_PROGRESS,
+        liveGate: { ...liveGate, fullClearRewardClaimed: true, fullClearRewardChoice: 'gold_hoard' },
+        fallbackGateRecord: liveGate,
+        depth: 2,
+        choiceId: 'supply_cache',
+        maxHp: 140,
+        maxStamina: { str: 36, agi: 36, vit: 36, end: 36 },
+        todayDateKey: '2026-12-26',
+        nowIso: '2026-12-26T11:05:00.000Z',
+        persistentProgress: {
+          claimedChallengeIds: ['ch_2_1'],
+          discoveredTileIds: ['tile_2_2'],
+          visitedTileIds: ['tile_2_2'],
+          clearedTileIds: ['tile_2_2'],
+          totalChallengeCount: 16,
+        },
+      })
+    ).toThrow(/already been claimed/i);
   });
 });
 

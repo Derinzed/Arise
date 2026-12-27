@@ -18,6 +18,8 @@ import { DEFAULT_DUNGEON_PROGRESS } from './profileMigration';
 import type {
   DungeonProgress,
   DungeonThemeId,
+  DungeonTileBiome,
+  GateFullClearRewardId,
   HunterProfile,
   HunterRank,
   HunterStats,
@@ -116,8 +118,10 @@ export interface DungeonTileNode {
   y: number;
   name: string;
   kind: DungeonTileKind;
+  biome: DungeonTileBiome;
   visited: boolean;
   revealed: boolean;
+  clearedForTravel: boolean;
   challenges: TileChallenge[];
 }
 
@@ -157,6 +161,7 @@ export interface DungeonRunState {
   floorHex: string;
   wallHex: string;
   alreadyCleared: boolean;
+  fullClearRewardClaimed: boolean;
   totalChallengeCount: number;
   gridSize: number;
   grid: Array<Array<DungeonTileNode | null>>;
@@ -286,30 +291,80 @@ const EXPLORATION_CHALLENGE_TEMPLATES: ExplorationChallengeTemplate[] = [
   },
 ];
 
-const CHAMBER_NAMES = [
-  'Shattered Vestibule',
-  'Runed Corridor',
-  'Sunken Armory',
-  'Crystal Conduit',
-  'Echoing Gallery',
-  'Collapsed Vault',
-  'Shadow Cloister',
-  'Mana Conduit Hall',
-  'Obsidian Crossing',
-  'Whispering Crypt',
-  'Rift Antechamber',
-  'Cursed Barracks',
+const ALL_BIOMES: DungeonTileBiome[] = [
+  'urban',
+  'cavern',
+  'natural',
+  'citadel',
+  'volcanic',
+  'abyss',
 ];
+
+const THEME_TO_PRIMARY_BIOME: Record<DungeonThemeId, DungeonTileBiome> = {
+  subway: 'urban',
+  spider: 'cavern',
+  frost: 'natural',
+  citadel: 'citadel',
+  fortress: 'volcanic',
+  abyss: 'abyss',
+};
+
+const BIOME_CHAMBER_NAMES: Record<DungeonTileBiome, string[]> = {
+  urban: [
+    'Flooded Metro Platform',
+    'Shattered Overpass',
+    'Abandoned Concourse',
+    'Ruined Utility Tunnel',
+    'Collapsed Turnstile Hall',
+    'Flickering Rail Junction',
+  ],
+  cavern: [
+    'Bioluminescent Grotto',
+    'Obsidian Stalactite Den',
+    'Crystal Echo Hollow',
+    'Sunken Fissure Cavern',
+    'Mana-Vein Tunnel',
+    'Subterranean Chasm',
+  ],
+  natural: [
+    'Overgrown Vine Atrium',
+    'Frost-Root Glade',
+    'Subterranean Canopy',
+    'Sunken Moss Ravine',
+    'Glacial Thicket',
+    'Misty Stone Clearing',
+  ],
+  citadel: [
+    'Torchlit Flagstone Nave',
+    'Sunken Knight Armory',
+    'Shadow Cloister',
+    'Cursed Barracks',
+    'Runed Bastion Hall',
+    'Whispering Crypt',
+  ],
+  volcanic: [
+    'Basalt Magma Bridge',
+    'Smoldering Cinder Forge',
+    'Obsidian Magma Vault',
+    'Scorched War Gallery',
+    'Ash-Choked Conduit',
+    'Ember Trench',
+  ],
+  abyss: [
+    'Starless Antechamber',
+    'Void Rift Crossing',
+    'Astral Conduit Hall',
+    'Fractured Mirror Vault',
+    'Monarch Echo Gallery',
+    'Twilight Threshold',
+  ],
+};
 
 const TREASURE_CHAMBER_NAMES = [
   'Gilded Mana Treasury',
   'Forgotten Supply Vault',
   'Relic Chamber',
 ];
-
-function randInt(min: number, max: number, rng: () => number): number {
-  return Math.floor(rng() * (max - min + 1)) + min;
-}
 
 function pickRandom<T>(items: T[], rng: () => number): T {
   return items[Math.floor(rng() * items.length)];
@@ -700,13 +755,11 @@ function buildExplorationChallenge(
     : EXPLORATION_CHALLENGE_TEMPLATES;
   const tpl = pickRandom(pool, rng);
 
-  // Depth 1 rating ~10.5 (very achievable for Lv.1 with ~10-12 effective stats),
-  // scaling sharply by depthScale so deeper Gates demand exercise stat growth + higher-tier abilities.
-  const difficultyRating = Math.round(10.5 * depthScale * (0.92 + rng() * 0.18) * 10) / 10;
-  const hazardDamage = Math.max(6, Math.round(10 * depthScale * (0.9 + rng() * 0.25)));
-  const goldReward = Math.round(
-    (14 + depth * 9) * tpl.goldMul * treasureBoost * (0.9 + rng() * 0.25)
-  );
+  // Strictly uniform difficulty, hazard damage, and gold curve per Gate depth & room tier
+  // so every player's Gate N presents the exact same challenge regardless of their unique seed.
+  const difficultyRating = Math.round(10.5 * depthScale * 10) / 10;
+  const hazardDamage = Math.max(6, Math.round(10 * depthScale));
+  const goldReward = Math.round((14 + depth * 9) * treasureBoost);
 
   return {
     id,
@@ -767,11 +820,19 @@ function buildCombatChallenge(
     };
   }
 
+  // Pick enemy species/flavor procedurally from the Gate theme, while deriving uniform combat stats
+  // strictly from the Gate depth & theme baseline so every player's Gate N has identical combat difficulty.
   const tpl = pickRandom(theme.enemies, rng);
-  const mHp = Math.round(34 * depthScale * tpl.hpMul);
-  const mAtk = Math.round(12.5 * depthScale * tpl.atkMul);
-  const mDef = Math.round(3.1 * depthScale * tpl.defMul);
-  const mGold = Math.round(tpl.goldBase * (1 + (depth - 1) * 0.2));
+  const enemyCount = Math.max(1, theme.enemies.length);
+  const avgHpMul = theme.enemies.reduce((s, e) => s + e.hpMul, 0) / enemyCount;
+  const avgAtkMul = theme.enemies.reduce((s, e) => s + e.atkMul, 0) / enemyCount;
+  const avgDefMul = theme.enemies.reduce((s, e) => s + e.defMul, 0) / enemyCount;
+  const avgGoldBase = theme.enemies.reduce((s, e) => s + e.goldBase, 0) / enemyCount;
+
+  const mHp = Math.round(34 * depthScale * avgHpMul);
+  const mAtk = Math.round(12.5 * depthScale * avgAtkMul);
+  const mDef = Math.round(3.1 * depthScale * avgDefMul);
+  const mGold = Math.round(avgGoldBase * (1 + (depth - 1) * 0.2));
   const recStat = pickRandom(statsPool, rng);
 
   const monster: DungeonMonster = {
@@ -801,6 +862,108 @@ function buildCombatChallenge(
     cleared: false,
     monster,
   };
+}
+
+/**
+ * Deterministically assigns woven Solo Leveling-style room biomes (urban, cavern, natural,
+ * citadel, volcanic, abyss) across a Gate's carved room graph using spatial cluster anchors
+ * driven by a secondary seeded PRNG (so existing saved layouts remain unaffected).
+ */
+function assignWovenRoomBiomes(
+  coordsList: GridPoint[],
+  startPos: GridPoint,
+  bossPos: GridPoint,
+  themeId: DungeonThemeId,
+  seed: number
+): Map<string, DungeonTileBiome> {
+  const biomeRng = createSeededRng((seed ^ 0x9e3779b9) >>> 0);
+  const primaryBiome = THEME_TO_PRIMARY_BIOME[themeId] ?? 'cavern';
+  const others = ALL_BIOMES.filter((b) => b !== primaryBiome);
+  // Shuffle contrasting biomes so each user's Gate weaves a unique multi-setting blend
+  for (let i = others.length - 1; i > 0; i--) {
+    const j = Math.floor(biomeRng() * (i + 1));
+    [others[i], others[j]] = [others[j], others[i]];
+  }
+
+  // Pick 3 distinct woven biomes: e.g., contrasting entrance biome, mid-dungeon biome, and Boss biome
+  const wovenPalette: DungeonTileBiome[] = [others[0], others[1], primaryBiome];
+  const midCandidates = coordsList.filter(
+    (pt) =>
+      !(pt.x === startPos.x && pt.y === startPos.y) &&
+      !(pt.x === bossPos.x && pt.y === bossPos.y)
+  );
+  const midAnchor =
+    midCandidates.length > 0 ? pickRandom(midCandidates, biomeRng) : startPos;
+
+  const anchors: Array<{ pt: GridPoint; biome: DungeonTileBiome }> = [
+    { pt: startPos, biome: wovenPalette[0] },
+    { pt: midAnchor, biome: wovenPalette[1] },
+    { pt: bossPos, biome: wovenPalette[2] },
+  ];
+
+  const biomeMap = new Map<string, DungeonTileBiome>();
+  for (const pt of coordsList) {
+    const key = `${pt.x},${pt.y}`;
+    if (pt.x === bossPos.x && pt.y === bossPos.y) {
+      biomeMap.set(key, primaryBiome);
+      continue;
+    }
+    if (pt.x === startPos.x && pt.y === startPos.y) {
+      biomeMap.set(key, wovenPalette[0]);
+      continue;
+    }
+    let bestBiome = wovenPalette[1];
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (const anchor of anchors) {
+      const dist = Math.abs(pt.x - anchor.pt.x) + Math.abs(pt.y - anchor.pt.y);
+      // Slight deterministic tie-break jitter for organic biome boundaries
+      const score = dist + biomeRng() * 0.45;
+      if (score < bestScore) {
+        bestScore = score;
+        bestBiome = anchor.biome;
+      }
+    }
+    biomeMap.set(key, bestBiome);
+  }
+  return biomeMap;
+}
+
+/**
+ * Computes the shortest tile path from `startPos` to `bossPos` on the carved grid.
+ * Used as a legacy backfill when re-entering Gates cleared before `clearedTileIds` existed.
+ */
+function findShortestTilePath(
+  grid: Array<Array<DungeonTileNode | null>>,
+  startPos: GridPoint,
+  bossPos: GridPoint
+): DungeonTileNode[] {
+  const startKey = `${startPos.x},${startPos.y}`;
+  const targetKey = `${bossPos.x},${bossPos.y}`;
+  const parent = new Map<string, string | null>([[startKey, null]]);
+  const queue: GridPoint[] = [startPos];
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const curKey = `${cur.x},${cur.y}`;
+    if (curKey === targetKey) break;
+    for (const nb of getAdjacentCoords(cur.x, cur.y, grid.length)) {
+      const nbKey = `${nb.x},${nb.y}`;
+      if (parent.has(nbKey) || !grid[nb.y]?.[nb.x]) continue;
+      parent.set(nbKey, curKey);
+      queue.push(nb);
+    }
+  }
+
+  if (!parent.has(targetKey)) return [];
+  const path: DungeonTileNode[] = [];
+  let cursor: string | null = targetKey;
+  while (cursor) {
+    const [sx, sy] = cursor.split(',').map(Number);
+    const tile = grid[sy]?.[sx];
+    if (tile) path.push(tile);
+    cursor = parent.get(cursor) ?? null;
+  }
+  return path.reverse();
 }
 
 function getAdjacentCoords(x: number, y: number, gridSize: number): GridPoint[] {
@@ -842,13 +1005,19 @@ function revealNeighbors(
 
 export type PersistentGateProgressInput = Pick<
   SavedDungeonGate,
-  'cleared' | 'claimedChallengeIds' | 'discoveredTileIds' | 'visitedTileIds'
+  | 'cleared'
+  | 'claimedChallengeIds'
+  | 'discoveredTileIds'
+  | 'visitedTileIds'
+  | 'clearedTileIds'
+  | 'fullClearRewardClaimed'
 >;
 
 export interface PersistentGateProgressSnapshot {
   claimedChallengeIds: string[];
   discoveredTileIds: string[];
   visitedTileIds: string[];
+  clearedTileIds: string[];
   totalChallengeCount: number;
 }
 
@@ -979,6 +1148,38 @@ export function generateDungeonRun(
     Array.from({ length: DUNGEON_GRID_SIZE }, () => null)
   );
 
+  const biomeMap = assignWovenRoomBiomes(coordsList, startPos, bossPos, theme.id, seed);
+  const nameRng = createSeededRng((seed ^ 0x517cc1b7) >>> 0);
+
+  // Uniform standard-chamber encounter roster per Gate depth:
+  // Every user's Gate N has the exact same total challenges and combat/exploration mix,
+  // shuffled uniquely across their procedurally generated room graph.
+  const standardChamberCoords = coordsList.filter(
+    (pt) =>
+      !(pt.x === startPos.x && pt.y === startPos.y) &&
+      !(pt.x === bossPos.x && pt.y === bossPos.y) &&
+      !(treasurePos && pt.x === treasurePos.x && pt.y === treasurePos.y)
+  );
+  const chamberTemplates: Array<{ exp: number; combat: number }> = [
+    { exp: 1, combat: 1 },
+    { exp: 2, combat: 1 },
+    { exp: 2, combat: 0 },
+    { exp: 1, combat: 1 },
+    { exp: 2, combat: 1 },
+    { exp: 1, combat: 2 },
+    { exp: 2, combat: 0 },
+    { exp: 2, combat: 1 },
+    { exp: 1, combat: 2 },
+  ];
+  const chamberLoadouts = standardChamberCoords.map(
+    (_, idx) => chamberTemplates[idx % chamberTemplates.length]
+  );
+  for (let i = chamberLoadouts.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [chamberLoadouts[i], chamberLoadouts[j]] = [chamberLoadouts[j], chamberLoadouts[i]];
+  }
+  let standardChamberIdx = 0;
+
   const usedNames = new Set<string>();
   let challengeSeq = 1;
 
@@ -986,6 +1187,8 @@ export function generateDungeonRun(
     const isEntrance = pt.x === startPos.x && pt.y === startPos.y;
     const isBoss = pt.x === bossPos.x && pt.y === bossPos.y;
     const isTreasure = Boolean(treasurePos && pt.x === treasurePos.x && pt.y === treasurePos.y);
+    const biome: DungeonTileBiome =
+      biomeMap.get(`${pt.x},${pt.y}`) ?? THEME_TO_PRIMARY_BIOME[theme.id] ?? 'cavern';
 
     const kind: DungeonTileKind = isEntrance
       ? 'entrance'
@@ -999,10 +1202,11 @@ export function generateDungeonRun(
     if (kind === 'boss') {
       name = 'Boss Sanctum';
     } else if (kind === 'treasure') {
-      name = pickRandom(TREASURE_CHAMBER_NAMES, rng);
+      name = pickRandom(TREASURE_CHAMBER_NAMES, nameRng);
     } else if (kind === 'chamber') {
-      const available = CHAMBER_NAMES.filter((n) => !usedNames.has(n));
-      name = available.length > 0 ? pickRandom(available, rng) : pickRandom(CHAMBER_NAMES, rng);
+      const biomeNames = BIOME_CHAMBER_NAMES[biome] ?? BIOME_CHAMBER_NAMES.cavern;
+      const available = biomeNames.filter((n) => !usedNames.has(n));
+      name = available.length > 0 ? pickRandom(available, nameRng) : pickRandom(biomeNames, nameRng);
       usedNames.add(name);
     }
 
@@ -1015,9 +1219,8 @@ export function generateDungeonRun(
     }
 
     if (kind === 'entrance') {
-      // 1-2 approachable opening challenges on Entrance tile
-      const count = randInt(1, 2, rng);
-      for (let i = 0; i < count; i++) {
+      // Uniform Entrance: 2 approachable opening exploration challenges
+      for (let i = 0; i < 2; i++) {
         challenges.push(
           buildExplorationChallenge(
             `ch_${safeDepth}_${challengeSeq++}`,
@@ -1029,29 +1232,23 @@ export function generateDungeonRun(
         );
       }
     } else if (kind === 'boss') {
-      // Boss Sanctum: 1-2 optional stat trials + the mandatory Gate Boss fight (2-3 total)
-      const prepCount = randInt(1, 2, rng);
-      for (let i = 0; i < prepCount; i++) {
-        challenges.push(
-          buildExplorationChallenge(
-            `ch_${safeDepth}_${challengeSeq++}`,
-            safeDepth,
-            depthScale,
-            rng,
-            statOrder[i % 4],
-            1.15
-          )
-        );
-      }
+      // Uniform Boss Sanctum: 1 stat trial + the mandatory Gate Boss fight
+      challenges.push(
+        buildExplorationChallenge(
+          `ch_${safeDepth}_${challengeSeq++}`,
+          safeDepth,
+          depthScale,
+          rng,
+          statOrder[0],
+          1.15
+        )
+      );
       challenges.push(
         buildCombatChallenge(`ch_${safeDepth}_${challengeSeq++}`, safeDepth, depthScale, true, rng)
       );
     } else if (kind === 'treasure') {
-      // Treasure Vault: 2-4 high-gold exploration challenges + 1 guardian ambush
-      const total = randInt(2, 4, rng);
-      const combatCount = 1;
-      const expCount = total - combatCount;
-      for (let i = 0; i < expCount; i++) {
+      // Uniform Treasure Vault: 2 high-gold exploration challenges + 1 guardian ambush
+      for (let i = 0; i < 2; i++) {
         challenges.push(
           buildExplorationChallenge(
             `ch_${safeDepth}_${challengeSeq++}`,
@@ -1067,12 +1264,9 @@ export function generateDungeonRun(
         buildCombatChallenge(`ch_${safeDepth}_${challengeSeq++}`, safeDepth, depthScale, false, rng)
       );
     } else {
-      // Standard Chamber: 1-4 varied challenges (mix of stat exploration + 1-2 enemy encounters)
-      const total = randInt(1, 4, rng);
-      const combatCount = total === 1 ? (rng() < 0.55 ? 1 : 0) : total >= 3 ? randInt(1, 2, rng) : 1;
-      const expCount = total - combatCount;
-
-      for (let i = 0; i < expCount; i++) {
+      // Uniform balanced chamber loadout shuffled onto this unique coordinate
+      const loadout = chamberLoadouts[standardChamberIdx++] ?? { exp: 1, combat: 1 };
+      for (let i = 0; i < loadout.exp; i++) {
         challenges.push(
           buildExplorationChallenge(
             `ch_${safeDepth}_${challengeSeq++}`,
@@ -1083,7 +1277,7 @@ export function generateDungeonRun(
           )
         );
       }
-      for (let i = 0; i < combatCount; i++) {
+      for (let i = 0; i < loadout.combat; i++) {
         challenges.push(
           buildCombatChallenge(
             `ch_${safeDepth}_${challengeSeq++}`,
@@ -1102,8 +1296,10 @@ export function generateDungeonRun(
       y: pt.y,
       name,
       kind,
+      biome,
       visited: isEntrance,
       revealed: isEntrance,
+      clearedForTravel: false,
       challenges,
     };
   }
@@ -1121,9 +1317,11 @@ export function generateDungeonRun(
   const greaterHealthPotions = dungeonProg.greaterHealthPotions;
   const staminaPotions = dungeonProg.staminaPotions;
   const alreadyCleared = Boolean(persistentGate?.cleared);
+  const fullClearRewardClaimed = Boolean(persistentGate?.fullClearRewardClaimed);
 
   // 1) Permanently apply account-bound gate progress BEFORE any mid-run snapshot so
-  // previously completed challenges and discovered/visited tiles are NEVER lost or re-farmable.
+  // previously completed challenges, discovered/visited tiles, and cleared travel passages
+  // are NEVER lost or re-farmable.
   if (persistentGate) {
     const claimedSet = new Set(
       Array.isArray(persistentGate.claimedChallengeIds) ? persistentGate.claimedChallengeIds : []
@@ -1134,6 +1332,9 @@ export function generateDungeonRun(
     const visitedSet = new Set(
       Array.isArray(persistentGate.visitedTileIds) ? persistentGate.visitedTileIds : []
     );
+    const clearedTileSet = new Set(
+      Array.isArray(persistentGate.clearedTileIds) ? persistentGate.clearedTileIds : []
+    );
 
     for (const row of finalGrid) {
       for (const tile of row) {
@@ -1142,6 +1343,11 @@ export function generateDungeonRun(
           tile.revealed = true;
         }
         if (visitedSet.has(tile.id)) {
+          tile.visited = true;
+          tile.revealed = true;
+        }
+        if (clearedTileSet.has(tile.id)) {
+          tile.clearedForTravel = true;
           tile.visited = true;
           tile.revealed = true;
         }
@@ -1157,20 +1363,33 @@ export function generateDungeonRun(
             ch.monster.hp = 0;
             tile.revealed = true;
             tile.visited = true;
+            tile.clearedForTravel = true;
           }
         }
-        // If any challenge on this tile was previously cleared, the tile was definitely visited
+        // Any tile with >= 1 completed challenge is permanently logged as passable for travel!
         if (tile.challenges.some((c) => c.cleared)) {
+          tile.clearedForTravel = true;
           tile.visited = true;
           tile.revealed = true;
         }
       }
     }
 
-    // Ensure orthogonal neighbors of every visited tile stay revealed for clean navigation
+    // Legacy cleared-gate travel backfill: if this Gate was cleared before clearedTileIds/claimedChallengeIds
+    // existed, mark the Entrance-to-Boss path passable for travel without auto-claiming side-room loot.
+    if (alreadyCleared && claimedSet.size === 0 && clearedTileSet.size === 0) {
+      const legacyPath = findShortestTilePath(finalGrid, startPos, bossPos);
+      for (const pathTile of legacyPath) {
+        pathTile.clearedForTravel = true;
+        pathTile.visited = true;
+        pathTile.revealed = true;
+      }
+    }
+
+    // Ensure orthogonal neighbors of every visited or cleared tile stay revealed for clean navigation
     for (const row of finalGrid) {
       for (const tile of row) {
-        if (!tile || !tile.visited) continue;
+        if (!tile || (!tile.visited && !tile.clearedForTravel)) continue;
         for (const nb of getAdjacentCoords(tile.x, tile.y, DUNGEON_GRID_SIZE)) {
           const nbTile = finalGrid[nb.y]?.[nb.x];
           if (nbTile) nbTile.revealed = true;
@@ -1205,6 +1424,9 @@ export function generateDungeonRun(
             }
           }
         }
+        if (tile.challenges.some((c) => c.cleared)) {
+          tile.clearedForTravel = true;
+        }
       }
     }
 
@@ -1233,6 +1455,10 @@ export function generateDungeonRun(
     }
   }
   challengesCleared = Math.max(challengesCleared, totalClearedNow);
+  const isAlreadyFullCleared = totalChallengeCount > 0 && totalClearedNow >= totalChallengeCount;
+  if (isAlreadyFullCleared && fullClearRewardClaimed && !savedRun) {
+    openingLog = `Entered 100% mastered Gate ${safeDepth} (${theme.realmName}). Free exploration active — no remaining challenges.`;
+  }
 
   return {
     depth: safeDepth,
@@ -1244,6 +1470,7 @@ export function generateDungeonRun(
     floorHex: theme.floorHex,
     wallHex: theme.wallHex,
     alreadyCleared,
+    fullClearRewardClaimed,
     totalChallengeCount,
     gridSize: DUNGEON_GRID_SIZE,
     grid: finalGrid,
@@ -1288,6 +1515,7 @@ export function extractPersistentGateProgress(
   const claimedChallengeIds: string[] = [];
   const discoveredTileIds: string[] = [];
   const visitedTileIds: string[] = [];
+  const clearedTileIds: string[] = [];
   let totalChallengeCount = 0;
 
   for (const row of run.grid) {
@@ -1295,6 +1523,9 @@ export function extractPersistentGateProgress(
       if (!tile) continue;
       if (tile.revealed) discoveredTileIds.push(tile.id);
       if (tile.visited) visitedTileIds.push(tile.id);
+      if (tile.clearedForTravel || tile.challenges.some((c) => c.cleared)) {
+        clearedTileIds.push(tile.id);
+      }
       totalChallengeCount += tile.challenges.length;
       for (const ch of tile.challenges) {
         if (ch.cleared) claimedChallengeIds.push(ch.id);
@@ -1306,6 +1537,7 @@ export function extractPersistentGateProgress(
     claimedChallengeIds,
     discoveredTileIds,
     visitedTileIds,
+    clearedTileIds,
     totalChallengeCount,
   };
 }
@@ -1383,7 +1615,117 @@ export function createSavedGateRecord(
     claimedChallengeIds: persistent.claimedChallengeIds,
     discoveredTileIds: persistent.discoveredTileIds,
     visitedTileIds: persistent.visitedTileIds,
+    clearedTileIds: persistent.clearedTileIds,
+    fullClearRewardClaimed: Boolean(run.fullClearRewardClaimed),
     activeRun: includeActiveRun ? extractSavedGateActiveRun(run) : null,
+  };
+}
+
+export interface GateFullClearRewardOption {
+  id: GateFullClearRewardId;
+  title: string;
+  subtitle: string;
+  goldBonus: number;
+  healthPotions: number;
+  greaterHealthPotions: number;
+  staminaPotions: number;
+  restoreFullVitals: boolean;
+}
+
+/**
+ * Returns the 2 one-time reward choices offered when a Hunter achieves 100% completion
+ * (every challenge cleared across every room) of a Gate depth.
+ * Strictly grants Dungeon Gold / Supplies / Recovery — NEVER XP or Player Levels.
+ */
+export function getGateFullClearRewardOptions(
+  depth: number
+): [GateFullClearRewardOption, GateFullClearRewardOption] {
+  const safeDepth = Math.max(1, Math.floor(depth));
+  return [
+    {
+      id: 'gold_hoard',
+      title: "Sovereign's Gold Hoard",
+      subtitle: 'Claim a generous Gate mastery gold cache for the Hunter Store.',
+      goldBonus: Math.round(90 + safeDepth * 55),
+      healthPotions: 0,
+      greaterHealthPotions: 0,
+      staminaPotions: 0,
+      restoreFullVitals: false,
+    },
+    {
+      id: 'supply_cache',
+      title: "Hunter's Elixir Cache",
+      subtitle: 'Instant 100% HP & 4-Stamina recovery plus a rare potion bundle.',
+      goldBonus: 0,
+      healthPotions: 1,
+      greaterHealthPotions: safeDepth >= 8 ? 2 : 1,
+      staminaPotions: safeDepth >= 5 ? 3 : 2,
+      restoreFullVitals: true,
+    },
+  ];
+}
+
+/**
+ * Returns true strictly when EVERY challenge across EVERY tile in the Gate has been cleared.
+ */
+export function isGateFullyCleared(run: DungeonRunState): boolean {
+  let total = 0;
+  let cleared = 0;
+  for (const row of run.grid) {
+    for (const tile of row) {
+      if (!tile) continue;
+      for (const ch of tile.challenges) {
+        total += 1;
+        if (ch.cleared) cleared += 1;
+      }
+    }
+  }
+  return total > 0 && cleared >= total;
+}
+
+/**
+ * Applies the selected one-time 100% Gate completion reward to the live in-memory run state
+ * without spawning any new challenges. (Gold is credited directly to account-wide DungeonProgress
+ * inside the atomic Firestore transaction so exiting the Gate never double-awards it.)
+ */
+export function applyGateFullClearRewardToRun(
+  run: DungeonRunState,
+  choiceId: GateFullClearRewardId
+): DungeonRunState {
+  const [goldOption, supplyOption] = getGateFullClearRewardOptions(run.depth);
+  const chosen = choiceId === 'gold_hoard' ? goldOption : supplyOption;
+
+  if (choiceId === 'supply_cache') {
+    const entry = appendLog(
+      run.log,
+      run.nextLogId,
+      'heal',
+      `100% Gate ${run.depth} Mastery Reward: ${chosen.title} claimed (100% HP & Stamina + ${chosen.healthPotions} HP, ${chosen.greaterHealthPotions} Greater, ${chosen.staminaPotions} STA potions).`
+    );
+    return {
+      ...run,
+      fullClearRewardClaimed: true,
+      playerHp: run.playerMaxHp,
+      playerStamina: cloneStamina(run.playerMaxStamina),
+      healthPotions: Math.min(999, run.healthPotions + chosen.healthPotions),
+      greaterHealthPotions: Math.min(999, run.greaterHealthPotions + chosen.greaterHealthPotions),
+      staminaPotions: Math.min(999, run.staminaPotions + chosen.staminaPotions),
+      log: entry.log,
+      nextLogId: entry.nextLogId,
+    };
+  }
+
+  const entry = appendLog(
+    run.log,
+    run.nextLogId,
+    'loot',
+    `100% Gate ${run.depth} Mastery Reward: ${chosen.title} claimed (+${chosen.goldBonus} Gold vaulted).`
+  );
+  return {
+    ...run,
+    fullClearRewardClaimed: true,
+    log: entry.log,
+    nextLogId: entry.nextLogId,
   };
 }
 
@@ -1409,23 +1751,26 @@ export function getActiveCombatChallenge(state: DungeonRunState): TileChallenge 
 }
 
 /**
- * Returns true when a dungeon tile has been visited and has at least 1 cleared challenge.
- * Players can always return backwards into adjacent cleared tiles.
+ * Returns true when a dungeon tile has been logged as cleared for travel or has at least 1 cleared challenge.
+ * Players can always travel through and return backwards into cleared tiles.
  */
 export function isTileCleared(tile: DungeonTileNode | null | undefined): boolean {
-  return Boolean(tile && tile.visited && tile.challenges.some((c) => c.cleared));
+  return Boolean(
+    tile && (tile.clearedForTravel || (tile.visited && tile.challenges.some((c) => c.cleared)))
+  );
 }
 
 /**
  * Tile Exit Rule: Before advancing into a new/uncleared tile, the player must clear at least 1
- * challenge on the current tile and must not be engaged in active turn-based combat.
+ * challenge on the current tile (or have previously cleared the tile for travel) and must not be
+ * engaged in active turn-based combat.
  */
 export function canLeaveCurrentTile(state: DungeonRunState): boolean {
   if (state.status !== 'exploring') return false;
   if (state.activeCombatChallengeId !== null) return false;
   const tile = getCurrentTile(state);
   if (!tile) return false;
-  return tile.challenges.some((c) => c.cleared);
+  return tile.clearedForTravel || tile.challenges.some((c) => c.cleared);
 }
 
 /**
@@ -1717,6 +2062,7 @@ export function attemptExplorationChallenge(
     const tileRef = nextGrid[prevState.playerPos.y][prevState.playerPos.x]!;
     const chRef = tileRef.challenges.find((c) => c.id === challengeId)!;
     chRef.cleared = true;
+    tileRef.clearedForTravel = true;
 
     const perks: string[] = [`+${totalGold}g`, `-${requiredCost} ${statAbbr} STA`];
     if (ability.healPercentOnSuccess) {
@@ -2047,6 +2393,7 @@ export function executeCombatAbilityTurn(
   // Check if enemy defeated
   if (monster.hp <= 0) {
     challengeRef.cleared = true;
+    tileRef.clearedForTravel = true;
     activeCombatChallengeId = null;
     goldCollected += monster.goldDrop;
     monstersSlain += 1;

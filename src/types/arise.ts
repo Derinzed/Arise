@@ -174,6 +174,8 @@ export interface SavedGateActiveRun {
 }
 
 export type DungeonThemeId = 'subway' | 'spider' | 'frost' | 'citadel' | 'fortress' | 'abyss';
+export type DungeonTileBiome = 'urban' | 'cavern' | 'natural' | 'citadel' | 'volcanic' | 'abyss';
+export type GateFullClearRewardId = 'gold_hoard' | 'supply_cache';
 
 export interface SavedDungeonGate {
   id: string;
@@ -193,6 +195,9 @@ export interface SavedDungeonGate {
   claimedChallengeIds?: string[];
   discoveredTileIds?: string[];
   visitedTileIds?: string[];
+  clearedTileIds?: string[];
+  fullClearRewardClaimed?: boolean;
+  fullClearRewardChoice?: GateFullClearRewardId;
   activeRun: SavedGateActiveRun | null;
   createdAt?: unknown;
   updatedAt?: unknown;

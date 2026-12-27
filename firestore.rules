@@ -206,7 +206,14 @@ service cloud.firestore {
       return (!('totalChallengeCount' in data) || (data.totalChallengeCount is number && data.totalChallengeCount >= 0 && data.totalChallengeCount <= 100))
         && (!('claimedChallengeIds' in data) || isValidStringArray(data.claimedChallengeIds, 100))
         && (!('discoveredTileIds' in data) || isValidStringArray(data.discoveredTileIds, 25))
-        && (!('visitedTileIds' in data) || isValidStringArray(data.visitedTileIds, 25));
+        && (!('visitedTileIds' in data) || isValidStringArray(data.visitedTileIds, 25))
+        && (!('clearedTileIds' in data) || isValidStringArray(data.clearedTileIds, 25))
+        && (!('fullClearRewardClaimed' in data) || data.fullClearRewardClaimed is bool)
+        && (!('fullClearRewardChoice' in data) || (
+          data.fullClearRewardChoice in ['gold_hoard', 'supply_cache']
+          && 'fullClearRewardClaimed' in data
+          && data.fullClearRewardClaimed == true
+        ));
     }
 
     function isValidSavedGate(data) {
@@ -219,7 +226,8 @@ service cloud.firestore {
           'id', 'hunterId', 'depth', 'seed', 'gateRank', 'realmName', 'bossName',
           'tileCount', 'totalChallengeCount', 'cleared', 'clearCount', 'bestTurns',
           'lastEnteredAtIso', 'lastClearedAtIso',
-          'claimedChallengeIds', 'discoveredTileIds', 'visitedTileIds',
+          'claimedChallengeIds', 'discoveredTileIds', 'visitedTileIds', 'clearedTileIds',
+          'fullClearRewardClaimed', 'fullClearRewardChoice',
           'activeRun', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -521,7 +529,7 @@ service cloud.firestore {
                 (
                   incoming().diff(existing()).affectedKeys().hasOnly([
                     'activeRun', 'lastEnteredAtIso',
-                    'claimedChallengeIds', 'discoveredTileIds', 'visitedTileIds', 'totalChallengeCount',
+                    'claimedChallengeIds', 'discoveredTileIds', 'visitedTileIds', 'clearedTileIds', 'totalChallengeCount',
                     'updatedAt'
                   ])
                   && (incoming().activeRun == null || isValidSavedGateActiveRun(incoming().activeRun))
@@ -532,7 +540,7 @@ service cloud.firestore {
                 (
                   incoming().diff(existing()).affectedKeys().hasOnly([
                     'cleared', 'clearCount', 'bestTurns', 'lastClearedAtIso', 'activeRun',
-                    'claimedChallengeIds', 'discoveredTileIds', 'visitedTileIds', 'totalChallengeCount',
+                    'claimedChallengeIds', 'discoveredTileIds', 'visitedTileIds', 'clearedTileIds', 'totalChallengeCount',
                     'updatedAt'
                   ])
                   && incoming().cleared is bool
@@ -543,6 +551,18 @@ service cloud.firestore {
                   && incoming().lastClearedAtIso is string && incoming().lastClearedAtIso.size() <= 40
                   && isValidGatePersistentProgress(incoming())
                   && (incoming().activeRun == null || isValidSavedGateActiveRun(incoming().activeRun))
+                ) ||
+                // Action 3: Claim one-time 100% Gate mastery reward (strictly monotonic false -> true)
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'fullClearRewardClaimed', 'fullClearRewardChoice',
+                    'claimedChallengeIds', 'discoveredTileIds', 'visitedTileIds', 'clearedTileIds', 'totalChallengeCount',
+                    'updatedAt'
+                  ])
+                  && (!('fullClearRewardClaimed' in existing()) || existing().fullClearRewardClaimed == false)
+                  && incoming().fullClearRewardClaimed == true
+                  && incoming().fullClearRewardChoice in ['gold_hoard', 'supply_cache']
+                  && isValidGatePersistentProgress(incoming())
                 )
               )
             ) || isAdmin()

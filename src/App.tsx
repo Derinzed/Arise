@@ -35,6 +35,7 @@ import {
 } from './firebase/authService';
 import { auth } from './firebase/config';
 import {
+  claimGateFullClearReward,
   completeDungeonGateRun,
   completeMonthlyPlan,
   createMonthlyPlanDoc,
@@ -74,6 +75,7 @@ import {
   applyDailyVitalsRegenIfNeeded,
   getGateDocId,
   getNormalizedDungeonProgress,
+  type PersistentGateProgressSnapshot,
 } from './lib/dungeonEngine';
 import {
   generateMonthlyPlan,
@@ -885,6 +887,7 @@ function AriseAppShell() {
         claimedChallengeIds: string[];
         discoveredTileIds: string[];
         visitedTileIds: string[];
+        clearedTileIds: string[];
         totalChallengeCount: number;
       }
     ) => {
@@ -968,6 +971,14 @@ function AriseAppShell() {
               ])
             )
           : existing.visitedTileIds;
+        const mergedClearedTiles = persistentProgress
+          ? Array.from(
+              new Set([
+                ...(existing.clearedTileIds ?? []),
+                ...persistentProgress.clearedTileIds,
+              ])
+            )
+          : existing.clearedTileIds;
         return {
           ...prev,
           [depth]: {
@@ -979,6 +990,7 @@ function AriseAppShell() {
                   claimedChallengeIds: mergedClaimed,
                   discoveredTileIds: mergedDiscovered,
                   visitedTileIds: mergedVisited,
+                  clearedTileIds: mergedClearedTiles,
                   totalChallengeCount: Math.max(
                     existing.totalChallengeCount ?? 0,
                     persistentProgress.totalChallengeCount
@@ -1023,6 +1035,54 @@ function AriseAppShell() {
       }
     },
     [showToast]
+  );
+
+  const handleClaimGateFullClearReward = useCallback(
+    async (params: {
+      depth: number;
+      choiceId: 'gold_hoard' | 'supply_cache';
+      maxHp: number;
+      maxStamina: HunterProfile['stats'];
+      fallbackDungeon: DungeonProgress;
+      fallbackGateRecord: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>;
+      basePotions?: {
+        healthPotions: number;
+        greaterHealthPotions: number;
+        staminaPotions: number;
+      };
+      persistentProgress: PersistentGateProgressSnapshot;
+    }) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+      setBusy(true);
+      try {
+        const gateId = getGateDocId(params.depth);
+        const { dungeon: committedDungeon, gate: committedGate, rewardSummary } =
+          await claimGateFullClearReward({
+            hunterId: currentProfile.uid,
+            gateId,
+            depth: params.depth,
+            choiceId: params.choiceId,
+            maxHp: params.maxHp,
+            maxStamina: params.maxStamina,
+            todayDateKey,
+            fallbackDungeon: params.fallbackDungeon,
+            fallbackGateRecord: params.fallbackGateRecord,
+            basePotions: params.basePotions,
+            persistentProgress: params.persistentProgress,
+          });
+
+        setProfile((prev) => (prev ? { ...prev, dungeon: committedDungeon } : prev));
+        setSavedGates((prev) => ({
+          ...prev,
+          [committedGate.depth]: committedGate,
+        }));
+        showToast(rewardSummary);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [showToast, todayDateKey]
   );
 
   const handleAdminGrantGold = async (amount: number) => {
@@ -1210,6 +1270,7 @@ function AriseAppShell() {
             onEnsureSavedGate={handleEnsureSavedGate}
             onSaveGateActiveRun={handleSaveGateActiveRun}
             onCompleteGateRun={handleCompleteGateRun}
+            onClaimFullClearReward={handleClaimGateFullClearReward}
             onOpenArmory={() => setActiveView('hunter')}
           />
         )}

@@ -42,6 +42,7 @@ import { formatFirestoreUserError } from '../firebase/errors';
 import type { GateRunOutcomeInput } from '../firebase/hunterRepository';
 import { playDungeonSound } from '../lib/dungeonAudio';
 import {
+  applyGateFullClearRewardToRun,
   attemptExplorationChallenge,
   canLeaveCurrentTile,
   computePlayerCombatStats,
@@ -59,8 +60,10 @@ import {
   getActiveCombatChallenge,
   getAttributeStaminaState,
   getCurrentTile,
+  getGateFullClearRewardOptions,
   getNormalizedDungeonProgress,
   isAnyStaminaBelowMax,
+  isGateFullyCleared,
   moveToAdjacentTile,
   type PersistentGateProgressSnapshot,
   purchaseDungeonShopItem,
@@ -72,6 +75,7 @@ import {
 } from '../lib/dungeonEngine';
 import type {
   DungeonProgress,
+  GateFullClearRewardId,
   HunterProfile,
   HunterStats,
   SavedDungeonGate,
@@ -79,6 +83,7 @@ import type {
 } from '../types/arise';
 import { DungeonMapBoard } from './DungeonMapBoard';
 import {
+  getBiomeVisual,
   getDungeonThemeVisual,
   getDungeonThemeVisualForDepth,
 } from './dungeonThemeArt';
@@ -104,6 +109,20 @@ interface Props {
     runOutcome: GateRunOutcomeInput;
     fallbackGateRecord: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>;
     toastMessage: string;
+  }) => Promise<void>;
+  onClaimFullClearReward: (params: {
+    depth: number;
+    choiceId: GateFullClearRewardId;
+    maxHp: number;
+    maxStamina: HunterStats;
+    fallbackDungeon: DungeonProgress;
+    fallbackGateRecord: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>;
+    basePotions?: {
+      healthPotions: number;
+      greaterHealthPotions: number;
+      staminaPotions: number;
+    };
+    persistentProgress: PersistentGateProgressSnapshot;
   }) => Promise<void>;
   onOpenArmory: () => void;
 }
@@ -309,6 +328,7 @@ export const DungeonView: React.FC<Props> = ({
   onEnsureSavedGate,
   onSaveGateActiveRun,
   onCompleteGateRun,
+  onClaimFullClearReward,
   onOpenArmory,
 }) => {
   const dungeon = useMemo(() => getNormalizedDungeonProgress(profile), [profile]);
@@ -340,12 +360,16 @@ export const DungeonView: React.FC<Props> = ({
   const [enteringGate, setEnteringGate] = useState(false);
   const [runSaveState, setRunSaveState] = useState<RunSaveState>('idle');
   const [runSaveError, setRunSaveError] = useState('');
+  const [claimingFullClearChoice, setClaimingFullClearChoice] =
+    useState<GateFullClearRewardId | null>(null);
+  const [fullClearError, setFullClearError] = useState('');
   const committedRunRef = useRef(false);
   const lastSavedTurnsRef = useRef<number>(-1);
   const runSessionIdRef = useRef<number>(0);
   const autoSaveTimerRef = useRef<number | null>(null);
   const autoSaveInFlightRef = useRef<Promise<void> | null>(null);
   const lastActiveDateKeyRef = useRef<string>(todayDateKey);
+  const celebratedFullClearDepthRef = useRef<number | null>(null);
 
   // Live 00:00 morning vitals recovery while inside a Gate
   useEffect(() => {
@@ -478,6 +502,80 @@ export const DungeonView: React.FC<Props> = ({
     committedRunRef.current = true;
     void commitRunOutcome(activeRun);
   }, [activeRun, commitRunOutcome]);
+
+  // Detect 100% Gate completion (every challenge cleared) when the one-time reward hasn't been claimed yet
+  const isActiveRunFullyCleared = useMemo(
+    () => Boolean(activeRun && isGateFullyCleared(activeRun)),
+    [activeRun]
+  );
+  const showFullClearRewardModal = Boolean(
+    activeRun &&
+      isActiveRunFullyCleared &&
+      activeRun.status !== 'defeat' &&
+      !activeRun.fullClearRewardClaimed &&
+      !savedGates[activeRun.depth]?.fullClearRewardClaimed
+  );
+
+  useEffect(() => {
+    if (!activeRun) {
+      celebratedFullClearDepthRef.current = null;
+      setFullClearError('');
+      setClaimingFullClearChoice(null);
+      return;
+    }
+    if (showFullClearRewardModal && celebratedFullClearDepthRef.current !== activeRun.depth) {
+      celebratedFullClearDepthRef.current = activeRun.depth;
+      playDungeonSound('victory', muted);
+    }
+  }, [activeRun, muted, showFullClearRewardModal]);
+
+  const handleClaimFullClearChoice = useCallback(
+    async (choiceId: GateFullClearRewardId) => {
+      if (!activeRun || claimingFullClearChoice || runSaveState === 'saving') return;
+      setClaimingFullClearChoice(choiceId);
+      setFullClearError('');
+      try {
+        await cancelAndFlushAutoSave(false);
+        const persistent = extractPersistentGateProgress(activeRun);
+        await onClaimFullClearReward({
+          depth: activeRun.depth,
+          choiceId,
+          maxHp: activeRun.playerMaxHp,
+          maxStamina: activeRun.playerMaxStamina,
+          fallbackDungeon: dungeon,
+          fallbackGateRecord: createSavedGateRecord(profile.uid, activeRun, false),
+          basePotions:
+            activeRun.status === 'exploring'
+              ? {
+                  healthPotions: activeRun.healthPotions,
+                  greaterHealthPotions: activeRun.greaterHealthPotions,
+                  staminaPotions: activeRun.staminaPotions,
+                }
+              : undefined,
+          persistentProgress: persistent,
+        });
+        playDungeonSound(choiceId === 'gold_hoard' ? 'gold' : 'potion', muted);
+        lastSavedTurnsRef.current = activeRun.turnsElapsed;
+        setActiveRun((prev) => (prev ? applyGateFullClearRewardToRun(prev, choiceId) : prev));
+      } catch (err) {
+        setFullClearError(
+          formatFirestoreUserError(err, 'Could not claim reward. Please try again.')
+        );
+      } finally {
+        setClaimingFullClearChoice(null);
+      }
+    },
+    [
+      activeRun,
+      cancelAndFlushAutoSave,
+      claimingFullClearChoice,
+      dungeon,
+      muted,
+      onClaimFullClearReward,
+      profile.uid,
+      runSaveState,
+    ]
+  );
 
   // Debounced auto-save of in-gate snapshot + permanent account-bound progress
   useEffect(() => {
@@ -782,7 +880,7 @@ export const DungeonView: React.FC<Props> = ({
 
   // Keyboard shortcuts during active run (1-4 abilities, 5 Catch Breath, WASD/Arrows movement)
   useEffect(() => {
-    if (!activeRun || activeRun.status !== 'exploring') return;
+    if (!activeRun || activeRun.status !== 'exploring' || showFullClearRewardModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
@@ -835,6 +933,7 @@ export const DungeonView: React.FC<Props> = ({
   }, [
     activeRun,
     selectedChallengeId,
+    showFullClearRewardModal,
     handleCombatAbility,
     handleCatchBreath,
     handleUseExplorationAbility,
@@ -885,6 +984,7 @@ export const DungeonView: React.FC<Props> = ({
   if (activeRun) {
     const themeVisual = getDungeonThemeVisual(activeRun.themeId);
     const currentTile = getCurrentTile(activeRun);
+    const currentBiomeVisual = currentTile ? getBiomeVisual(currentTile.biome) : null;
     const activeCombat = getActiveCombatChallenge(activeRun);
     const canExitTile = canLeaveCurrentTile(activeRun);
     const selectedChallenge =
@@ -923,14 +1023,22 @@ export const DungeonView: React.FC<Props> = ({
                   <h2 className="text-sm font-black tracking-wide text-white sm:text-base">
                     Gate {activeRun.depth} · {activeRun.realmName}
                   </h2>
-                  {activeRun.alreadyCleared && (
+                  {isActiveRunFullyCleared ? (
+                    <span
+                      title="100% Gate Mastered — Free Exploration"
+                      className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-black text-amber-300"
+                    >
+                      <Crown className="h-3 w-3" />
+                      100%
+                    </span>
+                  ) : activeRun.alreadyCleared ? (
                     <span
                       title="Gate Boss Defeated"
                       className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300"
                     >
                       <Trophy className="h-3 w-3" />
                     </span>
-                  )}
+                  ) : null}
                 </div>
                 <div className="mt-0.5 flex items-center gap-3 text-xs font-semibold tabular-nums text-slate-300">
                   <span className="inline-flex items-center gap-1 text-amber-300" title="Looted Gold">
@@ -1259,41 +1367,63 @@ export const DungeonView: React.FC<Props> = ({
 
           {/* RIGHT: Illustrated Chamber Scene Stage + Skill Bar */}
           <div className="space-y-3 lg:col-span-7">
-            {/* 16:9 Atmospheric Chamber Scene Banner */}
+            {/* 16:9 Atmospheric Chamber Scene Banner (dynamically adapts to each tile's woven biome!) */}
             <div
               className="relative overflow-hidden rounded-2xl border bg-slate-950"
               style={{
-                borderColor: activeCombat ? '#F43F5E66' : `${themeVisual.accentHex}44`,
-                backgroundImage: themeVisual.gradientFallback,
+                borderColor: activeCombat
+                  ? '#F43F5E66'
+                  : `${currentBiomeVisual?.accentHex ?? themeVisual.accentHex}44`,
+                backgroundImage: currentBiomeVisual?.gradientFallback ?? themeVisual.gradientFallback,
               }}
             >
               <img
-                src={themeVisual.imageUrl}
-                alt={activeRun.realmName}
+                src={currentBiomeVisual?.imageUrl ?? themeVisual.imageUrl}
+                alt={currentTile ? `${currentTile.name} (${currentBiomeVisual?.label ?? activeRun.realmName})` : activeRun.realmName}
                 referrerPolicy="no-referrer"
-                className="h-44 w-full object-cover opacity-70 sm:h-52"
+                className="h-44 w-full object-cover opacity-70 transition-all duration-300 sm:h-52"
               />
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/55 to-slate-950/25" />
 
               {/* Top Chamber Header Overlay */}
-              <div className="absolute inset-x-0 top-0 flex items-center justify-between px-4 py-3">
-                <div className="flex items-center gap-2">
+              <div className="absolute inset-x-0 top-0 flex items-center justify-between gap-2 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span
                     className="inline-flex items-center gap-1.5 rounded-lg border bg-slate-950/80 px-2.5 py-1 text-xs font-black text-white backdrop-blur-sm"
-                    style={{ borderColor: `${themeVisual.accentHex}66` }}
+                    style={{
+                      borderColor: `${currentBiomeVisual?.accentHex ?? themeVisual.accentHex}66`,
+                    }}
                   >
                     {currentTile?.kind === 'boss' ? (
                       <Crown className="h-3.5 w-3.5 text-amber-300" />
                     ) : currentTile?.kind === 'treasure' ? (
                       <Sparkles className="h-3.5 w-3.5 text-amber-300" />
                     ) : (
-                      <Compass className="h-3.5 w-3.5" style={{ color: themeVisual.accentHex }} />
+                      <Compass
+                        className="h-3.5 w-3.5"
+                        style={{ color: currentBiomeVisual?.accentHex ?? themeVisual.accentHex }}
+                      />
                     )}
                     {currentTile?.name ?? 'Chamber'}
                   </span>
+                  {currentBiomeVisual && (
+                    <span
+                      className="inline-flex items-center gap-1 rounded-lg border bg-slate-950/80 px-2 py-1 text-[10px] font-bold tracking-wide backdrop-blur-sm"
+                      style={{
+                        borderColor: `${currentBiomeVisual.accentHex}44`,
+                        color: currentBiomeVisual.accentHex,
+                      }}
+                    >
+                      <span
+                        className="h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: currentBiomeVisual.accentHex }}
+                      />
+                      {currentBiomeVisual.label}
+                    </span>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-slate-950/80 px-2.5 py-1 text-xs font-bold tabular-nums backdrop-blur-sm">
+                <div className="flex shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-slate-950/80 px-2.5 py-1 text-xs font-bold tabular-nums backdrop-blur-sm">
                   {canExitTile ? (
                     <span className="inline-flex items-center gap-1 text-emerald-300">
                       <Footprints className="h-3.5 w-3.5" />
@@ -1695,6 +1825,14 @@ export const DungeonView: React.FC<Props> = ({
                       })}
                     </div>
                   )
+                ) : isActiveRunFullyCleared ? (
+                  <div className="flex items-center justify-between rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2.5 text-xs font-bold text-amber-200">
+                    <span className="inline-flex items-center gap-2">
+                      <Crown className="h-4 w-4 text-amber-300" />
+                      Gate 100% Mastered — Free Exploration (no remaining challenges)
+                    </span>
+                    <Footprints className="h-4 w-4 text-amber-300" />
+                  </div>
                 ) : (
                   <div className="flex items-center justify-between rounded-xl border border-emerald-500/25 bg-emerald-950/20 px-3.5 py-2.5 text-xs font-bold text-emerald-200">
                     <span className="inline-flex items-center gap-2">
@@ -1732,6 +1870,164 @@ export const DungeonView: React.FC<Props> = ({
             </div>
           </div>
         </div>
+
+        {/* One-Time 100% Gate Mastery Congratulatory Reward Choice Modal */}
+        {showFullClearRewardModal && (() => {
+          const [goldOpt, supplyOpt] = getGateFullClearRewardOptions(activeRun.depth);
+          const choicesLocked = Boolean(claimingFullClearChoice) || runSaveState === 'saving';
+
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="gate-full-clear-title"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+            >
+              <div className="w-full max-w-xl overflow-hidden rounded-2xl border border-amber-400/45 bg-slate-950 shadow-[0_0_60px_rgba(251,191,36,0.2)]">
+                {/* Atmospheric Conquered Gate Banner */}
+                <div
+                  className="relative h-28 w-full overflow-hidden border-b border-amber-400/25"
+                  style={{ backgroundImage: themeVisual.gradientFallback }}
+                >
+                  <img
+                    src={themeVisual.imageUrl}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover opacity-55"
+                  />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/60 to-transparent" />
+                  <div className="absolute inset-x-0 bottom-0 flex items-center gap-3 px-5 pb-3">
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border-2 border-amber-400 bg-amber-500/20 text-amber-300 shadow-[0_0_20px_rgba(251,191,36,0.4)]">
+                      <Crown className="h-6 w-6" />
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-black uppercase tracking-widest text-amber-300">
+                        100% Gate Mastery Achieved
+                      </p>
+                      <h3
+                        id="gate-full-clear-title"
+                        className="text-lg font-black text-white sm:text-xl"
+                      >
+                        Gate {activeRun.depth} · {activeRun.realmName}
+                      </h3>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Congratulatory Copy & 2 Reward Choices */}
+                <div className="space-y-4 p-5">
+                  <p className="text-sm text-slate-300">
+                    Congratulations, Hunter! You conquered every challenge across all rooms in Gate{' '}
+                    {activeRun.depth}. Choose one permanent mastery reward:
+                  </p>
+
+                  {runSaveState === 'saving' && (
+                    <div className="flex items-center gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-200">
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      Finalizing Gate victory before unlocking your reward...
+                    </div>
+                  )}
+
+                  {fullClearError && (
+                    <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-200">
+                      {fullClearError}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {/* Choice 1: Sovereign's Gold Hoard */}
+                    <button
+                      type="button"
+                      disabled={choicesLocked}
+                      onClick={() => void handleClaimFullClearChoice('gold_hoard')}
+                      className="group flex flex-col justify-between rounded-2xl border border-amber-400/45 bg-gradient-to-b from-amber-500/15 via-slate-900/90 to-slate-950 p-4 text-left transition hover:border-amber-300 hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-amber-400/50 bg-amber-500/20 text-amber-300">
+                            <Coins className="h-5 w-5" />
+                          </span>
+                          <span className="text-xl font-black tabular-nums text-amber-300">
+                            +{goldOpt.goldBonus.toLocaleString()}g
+                          </span>
+                        </div>
+                        <h4 className="mt-3 text-sm font-black text-white">{goldOpt.title}</h4>
+                        <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                          {goldOpt.subtitle}
+                        </p>
+                      </div>
+
+                      <div className="mt-4 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-amber-400 text-xs font-black text-slate-950 transition group-hover:bg-amber-300">
+                        {claimingFullClearChoice === 'gold_hoard' ? (
+                          <>
+                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                            Claiming...
+                          </>
+                        ) : (
+                          <>
+                            <Coins className="h-3.5 w-3.5" />
+                            Claim Gold Hoard
+                          </>
+                        )}
+                      </div>
+                    </button>
+
+                    {/* Choice 2: Hunter's Elixir Cache */}
+                    <button
+                      type="button"
+                      disabled={choicesLocked}
+                      onClick={() => void handleClaimFullClearChoice('supply_cache')}
+                      className="group flex flex-col justify-between rounded-2xl border border-emerald-400/45 bg-gradient-to-b from-emerald-500/15 via-slate-900/90 to-slate-950 p-4 text-left transition hover:border-emerald-300 hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-400/50 bg-emerald-500/20 text-emerald-300">
+                            <Sparkles className="h-5 w-5" />
+                          </span>
+                          <span className="text-xs font-black text-emerald-300">100% HP & STA</span>
+                        </div>
+                        <h4 className="mt-3 text-sm font-black text-white">{supplyOpt.title}</h4>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs font-bold tabular-nums">
+                          <span className="inline-flex items-center gap-1 text-rose-300">
+                            <FlaskConical className="h-3.5 w-3.5" />+{supplyOpt.healthPotions}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-pink-300">
+                            <Heart className="h-3.5 w-3.5" />+{supplyOpt.greaterHealthPotions}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-sky-300">
+                            <Zap className="h-3.5 w-3.5" />+{supplyOpt.staminaPotions}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+                          {supplyOpt.subtitle}
+                        </p>
+                      </div>
+
+                      <div className="mt-4 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-400 text-xs font-black text-slate-950 transition group-hover:bg-emerald-300">
+                        {claimingFullClearChoice === 'supply_cache' ? (
+                          <>
+                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                            Claiming...
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="h-3.5 w-3.5" />
+                            Claim Elixir Cache
+                          </>
+                        )}
+                      </div>
+                    </button>
+                  </div>
+
+                  <p className="text-center text-[11px] font-medium text-slate-500">
+                    One-time reward for Gate {activeRun.depth}. You may continue exploring this
+                    Gate freely afterwards with no new challenges.
+                  </p>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   }
@@ -1855,12 +2151,25 @@ export const DungeonView: React.FC<Props> = ({
                   {selectedTheme.rank}
                 </div>
 
-                {selectedSavedGate?.cleared && (
+                {selectedFullyClaimed ? (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-black backdrop-blur-sm ${
+                      selectedSavedGate?.fullClearRewardClaimed
+                        ? 'border-amber-400/55 bg-amber-950/85 text-amber-300'
+                        : 'animate-pulse border-amber-300 bg-amber-500/25 text-amber-200'
+                    }`}
+                  >
+                    <Crown className="h-4 w-4" />
+                    {selectedSavedGate?.fullClearRewardClaimed
+                      ? '100% Mastered'
+                      : '100% · Reward Ready'}
+                  </span>
+                ) : selectedSavedGate?.cleared ? (
                   <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/50 bg-emerald-950/85 px-3 py-1.5 text-xs font-black text-emerald-300 backdrop-blur-sm">
                     <Trophy className="h-4 w-4" />
-                    {selectedFullyClaimed ? '100% Claimed' : 'Boss Cleared'}
+                    Boss Cleared
                   </span>
-                )}
+                ) : null}
               </div>
 
               {/* Bottom Overlay: Gate Title, Icon Metrics & Primary Enter CTA */}
@@ -1919,13 +2228,15 @@ export const DungeonView: React.FC<Props> = ({
                       <span>
                         {enteringGate
                           ? 'Opening...'
-                          : hasPausedRun
-                            ? 'Resume Gate'
-                            : selectedSavedGate?.cleared
-                              ? selectedFullyClaimed
-                                ? 'Revisit Gate'
-                                : 'Explore Leftovers'
-                              : `Enter Gate ${selectedDepth}`}
+                          : selectedFullyClaimed && !selectedSavedGate?.fullClearRewardClaimed
+                            ? 'Claim 100% Reward'
+                            : hasPausedRun
+                              ? 'Resume Gate'
+                              : selectedFullyClaimed
+                                ? 'Explore Gate'
+                                : selectedSavedGate?.cleared
+                                  ? 'Explore Leftovers'
+                                  : `Enter Gate ${selectedDepth}`}
                       </span>
                     </button>
                   </div>
@@ -1977,7 +2288,9 @@ export const DungeonView: React.FC<Props> = ({
                         >
                           {vis.rank}
                         </span>
-                        {saved?.cleared ? (
+                        {total > 0 && claimed >= total ? (
+                          <Crown className="h-3.5 w-3.5 text-amber-300" />
+                        ) : saved?.cleared ? (
                           <Trophy className="h-3.5 w-3.5 text-emerald-400" />
                         ) : isPaused ? (
                           <PauseCircle className="h-3.5 w-3.5 text-sky-400" />

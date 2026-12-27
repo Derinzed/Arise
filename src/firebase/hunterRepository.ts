@@ -13,6 +13,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { getGateFullClearRewardOptions } from '../lib/dungeonEngine';
 import {
   createInitialHunterProfile,
   DEFAULT_DUNGEON_PROGRESS,
@@ -21,7 +22,9 @@ import {
 import type {
   AdminRecord,
   DungeonProgress,
+  GateFullClearRewardId,
   HunterProfile,
+  HunterStats,
   MonthlyPlan,
   SavedDungeonGate,
   SavedGateActiveRun,
@@ -428,6 +431,7 @@ export interface PersistentGateProgressPayload {
   claimedChallengeIds?: string[];
   discoveredTileIds?: string[];
   visitedTileIds?: string[];
+  clearedTileIds?: string[];
   totalChallengeCount?: number;
 }
 
@@ -464,6 +468,8 @@ export async function ensureSavedDungeonGate(
         claimedChallengeIds: mergeUniqueStringLists(gate.claimedChallengeIds, [], 100),
         discoveredTileIds: mergeUniqueStringLists(gate.discoveredTileIds, [], 25),
         visitedTileIds: mergeUniqueStringLists(gate.visitedTileIds, [], 25),
+        clearedTileIds: mergeUniqueStringLists(gate.clearedTileIds, [], 25),
+        fullClearRewardClaimed: Boolean(gate.fullClearRewardClaimed),
         activeRun: sanitizeActiveRunForFirestore(gate.activeRun),
       };
       tx.set(ref, {
@@ -516,6 +522,13 @@ export async function updateSavedGateActiveRun(
           25
         );
       }
+      if (Array.isArray(persistentProgress.clearedTileIds)) {
+        payload.clearedTileIds = mergeUniqueStringLists(
+          persistentProgress.clearedTileIds,
+          [],
+          25
+        );
+      }
       if (typeof persistentProgress.totalChallengeCount === 'number') {
         payload.totalChallengeCount = clampInt(
           persistentProgress.totalChallengeCount,
@@ -547,6 +560,7 @@ export interface GateRunOutcomeInput {
   claimedChallengeIds?: string[];
   discoveredTileIds?: string[];
   visitedTileIds?: string[];
+  clearedTileIds?: string[];
   totalChallengeCount?: number;
 }
 
@@ -633,6 +647,7 @@ export function buildGateCompletionCommitPayloads(params: {
     Array.isArray(runOutcome.claimedChallengeIds) ||
     Array.isArray(runOutcome.discoveredTileIds) ||
     Array.isArray(runOutcome.visitedTileIds) ||
+    Array.isArray(runOutcome.clearedTileIds) ||
     typeof runOutcome.totalChallengeCount === 'number';
 
   const mergedClaimedIds = mergeUniqueStringLists(
@@ -648,6 +663,11 @@ export function buildGateCompletionCommitPayloads(params: {
   const mergedVisitedIds = mergeUniqueStringLists(
     liveGate?.visitedTileIds ?? fallbackGateRecord.visitedTileIds,
     runOutcome.visitedTileIds,
+    25
+  );
+  const mergedClearedTileIds = mergeUniqueStringLists(
+    liveGate?.clearedTileIds ?? fallbackGateRecord.clearedTileIds,
+    runOutcome.clearedTileIds,
     25
   );
   const mergedTotalChallenges = clampInt(
@@ -680,6 +700,8 @@ export function buildGateCompletionCommitPayloads(params: {
       claimedChallengeIds: mergedClaimedIds,
       discoveredTileIds: mergedDiscoveredIds,
       visitedTileIds: mergedVisitedIds,
+      clearedTileIds: mergedClearedTileIds,
+      fullClearRewardClaimed: Boolean(fallbackGateRecord.fullClearRewardClaimed),
       activeRun: null,
     };
     return {
@@ -697,6 +719,7 @@ export function buildGateCompletionCommitPayloads(params: {
         claimedChallengeIds: mergedClaimedIds,
         discoveredTileIds: mergedDiscoveredIds,
         visitedTileIds: mergedVisitedIds,
+        clearedTileIds: mergedClearedTileIds,
         totalChallengeCount: mergedTotalChallenges,
       }
     : {};
@@ -832,6 +855,310 @@ export async function completeDungeonGateRun(params: {
       diag = { ...diag, diagReadFailed: true };
     }
     handleFirestoreError(error, OperationType.WRITE, path, diag);
+  }
+}
+
+export interface GateFullClearRewardCommitPayloads {
+  nextDungeon: DungeonProgress;
+  committedGate: SavedDungeonGate;
+  rewardSummary: string;
+  gateWrite:
+    | {
+        mode: 'create';
+        docData: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>;
+      }
+    | {
+        mode: 'update';
+        updateFields: Record<string, unknown>;
+      };
+}
+
+/**
+ * Pure, deterministic builder for atomically claiming the one-time 100% Gate completion reward.
+ * Strictly guards against duplicate claims when `liveGate.fullClearRewardClaimed === true`.
+ */
+export function buildFullClearRewardCommitPayloads(params: {
+  liveHunterDungeon: Partial<DungeonProgress> | null | undefined;
+  fallbackDungeon: DungeonProgress;
+  liveGate: SavedDungeonGate | null | undefined;
+  fallbackGateRecord: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>;
+  depth: number;
+  choiceId: GateFullClearRewardId;
+  maxHp: number;
+  maxStamina: HunterStats;
+  todayDateKey: string;
+  nowIso: string;
+  basePotions?: {
+    healthPotions: number;
+    greaterHealthPotions: number;
+    staminaPotions: number;
+  };
+  persistentProgress: PersistentGateProgressPayload;
+}): GateFullClearRewardCommitPayloads {
+  const {
+    liveHunterDungeon,
+    fallbackDungeon,
+    liveGate,
+    fallbackGateRecord,
+    depth,
+    choiceId,
+    maxHp,
+    maxStamina,
+    todayDateKey,
+    nowIso,
+    basePotions,
+    persistentProgress,
+  } = params;
+
+  if (liveGate?.fullClearRewardClaimed === true) {
+    throw new Error('100% clear reward for this Gate has already been claimed.');
+  }
+
+  const safeDepth = clampInt(depth, 1, 10_000, 1);
+  const safeNowIso = nowIso.slice(0, 40);
+  const [goldOption, supplyOption] = getGateFullClearRewardOptions(safeDepth);
+  const option = choiceId === 'gold_hoard' ? goldOption : supplyOption;
+
+  const mergedBase: DungeonProgress = {
+    ...DEFAULT_DUNGEON_PROGRESS,
+    ...fallbackDungeon,
+    ...(liveHunterDungeon ?? {}),
+    ownedShopItemIds: Array.isArray(liveHunterDungeon?.ownedShopItemIds)
+      ? liveHunterDungeon.ownedShopItemIds
+      : fallbackDungeon.ownedShopItemIds,
+    equippedExplorationAbilityIds: Array.isArray(liveHunterDungeon?.equippedExplorationAbilityIds)
+      ? liveHunterDungeon.equippedExplorationAbilityIds
+      : fallbackDungeon.equippedExplorationAbilityIds,
+    equippedCombatAbilityIds: Array.isArray(liveHunterDungeon?.equippedCombatAbilityIds)
+      ? liveHunterDungeon.equippedCombatAbilityIds
+      : fallbackDungeon.equippedCombatAbilityIds,
+  };
+
+  const baseGold = clampInt(mergedBase.gold, 0, 100_000_000, 0);
+  const curHealthPotions = clampInt(
+    basePotions ? basePotions.healthPotions : mergedBase.healthPotions,
+    0,
+    999,
+    0
+  );
+  const curGreaterHealthPotions = clampInt(
+    basePotions ? basePotions.greaterHealthPotions : mergedBase.greaterHealthPotions,
+    0,
+    999,
+    0
+  );
+  const curStaminaPotions = clampInt(
+    basePotions ? basePotions.staminaPotions : mergedBase.staminaPotions,
+    0,
+    999,
+    0
+  );
+
+  let nextDungeon: DungeonProgress;
+  let rewardSummary: string;
+
+  if (choiceId === 'gold_hoard') {
+    nextDungeon = sanitizeDungeonProgressForFirestore({
+      ...mergedBase,
+      gold: Math.min(100_000_000, baseGold + option.goldBonus),
+    });
+    rewardSummary = `Gate ${safeDepth} 100% Mastery Reward: +${option.goldBonus} Gold!`;
+  } else {
+    nextDungeon = sanitizeDungeonProgressForFirestore({
+      ...mergedBase,
+      healthPotions: Math.min(999, curHealthPotions + option.healthPotions),
+      greaterHealthPotions: Math.min(999, curGreaterHealthPotions + option.greaterHealthPotions),
+      staminaPotions: Math.min(999, curStaminaPotions + option.staminaPotions),
+      currentHp: clampInt(maxHp, 1, 1_000_000, 100),
+      currentStamina: {
+        str: clampInt(maxStamina.str, 1, 100_000, 20),
+        agi: clampInt(maxStamina.agi, 1, 100_000, 20),
+        vit: clampInt(maxStamina.vit, 1, 100_000, 20),
+        end: clampInt(maxStamina.end, 1, 100_000, 20),
+      },
+      lastVitalsRegenDate: todayDateKey,
+    });
+    rewardSummary = `Gate ${safeDepth} 100% Mastery Reward: 100% HP & Stamina + Elixir Cache!`;
+  }
+
+  const mergedClaimedIds = mergeUniqueStringLists(
+    liveGate?.claimedChallengeIds ?? fallbackGateRecord.claimedChallengeIds,
+    persistentProgress.claimedChallengeIds,
+    100
+  );
+  const mergedDiscoveredIds = mergeUniqueStringLists(
+    liveGate?.discoveredTileIds ?? fallbackGateRecord.discoveredTileIds,
+    persistentProgress.discoveredTileIds,
+    25
+  );
+  const mergedVisitedIds = mergeUniqueStringLists(
+    liveGate?.visitedTileIds ?? fallbackGateRecord.visitedTileIds,
+    persistentProgress.visitedTileIds,
+    25
+  );
+  const mergedClearedTileIds = mergeUniqueStringLists(
+    liveGate?.clearedTileIds ?? fallbackGateRecord.clearedTileIds,
+    persistentProgress.clearedTileIds,
+    25
+  );
+  const mergedTotalChallenges = clampInt(
+    Math.max(
+      liveGate?.totalChallengeCount ?? 0,
+      fallbackGateRecord.totalChallengeCount ?? 0,
+      persistentProgress.totalChallengeCount ?? 0
+    ),
+    0,
+    100,
+    0
+  );
+
+  if (!liveGate) {
+    const cleanNewGate: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'> = {
+      id: fallbackGateRecord.id,
+      hunterId: fallbackGateRecord.hunterId,
+      depth: safeDepth,
+      seed: clampInt(fallbackGateRecord.seed, 1, 2_147_483_646, 1),
+      gateRank: fallbackGateRecord.gateRank,
+      realmName: fallbackGateRecord.realmName.slice(0, 80) || `Gate ${safeDepth}`,
+      bossName: fallbackGateRecord.bossName.slice(0, 80) || 'Gate Boss',
+      tileCount: clampInt(fallbackGateRecord.tileCount, 1, 25, 8),
+      totalChallengeCount: mergedTotalChallenges,
+      cleared: true,
+      clearCount: Math.max(1, clampInt(fallbackGateRecord.clearCount, 0, 100_000, 1)),
+      bestTurns: clampInt(fallbackGateRecord.bestTurns, 0, 100_000, 0),
+      lastEnteredAtIso: (fallbackGateRecord.lastEnteredAtIso || safeNowIso).slice(0, 40),
+      lastClearedAtIso: (fallbackGateRecord.lastClearedAtIso || safeNowIso).slice(0, 40),
+      claimedChallengeIds: mergedClaimedIds,
+      discoveredTileIds: mergedDiscoveredIds,
+      visitedTileIds: mergedVisitedIds,
+      clearedTileIds: mergedClearedTileIds,
+      fullClearRewardClaimed: true,
+      fullClearRewardChoice: choiceId,
+      activeRun: null,
+    };
+    return {
+      nextDungeon,
+      committedGate: cleanNewGate,
+      rewardSummary,
+      gateWrite: {
+        mode: 'create',
+        docData: cleanNewGate,
+      },
+    };
+  }
+
+  const updateFields: Record<string, unknown> = {
+    fullClearRewardClaimed: true,
+    fullClearRewardChoice: choiceId,
+    claimedChallengeIds: mergedClaimedIds,
+    discoveredTileIds: mergedDiscoveredIds,
+    visitedTileIds: mergedVisitedIds,
+    clearedTileIds: mergedClearedTileIds,
+    totalChallengeCount: mergedTotalChallenges,
+  };
+
+  return {
+    nextDungeon,
+    committedGate: {
+      ...liveGate,
+      ...updateFields,
+    } as SavedDungeonGate,
+    rewardSummary,
+    gateWrite: {
+      mode: 'update',
+      updateFields,
+    },
+  };
+}
+
+/**
+ * Atomically claims a hunter's one-time 100% Gate completion reward choice inside a single
+ * Firestore transaction updating both `/hunters/{hunterId}` and `/hunters/{hunterId}/gates/{gateId}`.
+ */
+export async function claimGateFullClearReward(params: {
+  hunterId: string;
+  gateId: string;
+  depth: number;
+  choiceId: GateFullClearRewardId;
+  maxHp: number;
+  maxStamina: HunterStats;
+  todayDateKey: string;
+  fallbackDungeon: DungeonProgress;
+  fallbackGateRecord: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>;
+  basePotions?: {
+    healthPotions: number;
+    greaterHealthPotions: number;
+    staminaPotions: number;
+  };
+  persistentProgress: PersistentGateProgressPayload;
+}): Promise<{ dungeon: DungeonProgress; gate: SavedDungeonGate; rewardSummary: string }> {
+  const {
+    hunterId,
+    gateId,
+    depth,
+    choiceId,
+    maxHp,
+    maxStamina,
+    todayDateKey,
+    fallbackDungeon,
+    fallbackGateRecord,
+    basePotions,
+    persistentProgress,
+  } = params;
+  const path = `hunters/${hunterId}/gates/${gateId}`;
+  const hunterRef = doc(db, 'hunters', hunterId);
+  const gateRef = doc(db, 'hunters', hunterId, 'gates', gateId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const hunterSnap = await tx.get(hunterRef);
+      const gateSnap = await tx.get(gateRef);
+
+      if (!hunterSnap.exists()) {
+        throw new Error('Hunter profile document does not exist in Firestore.');
+      }
+
+      const rawHunter = hunterSnap.data() as Partial<HunterProfile>;
+      const liveGate = gateSnap.exists() ? (gateSnap.data() as SavedDungeonGate) : null;
+
+      const { nextDungeon, committedGate, rewardSummary, gateWrite } =
+        buildFullClearRewardCommitPayloads({
+          liveHunterDungeon: rawHunter.dungeon,
+          fallbackDungeon,
+          liveGate,
+          fallbackGateRecord,
+          depth,
+          choiceId,
+          maxHp,
+          maxStamina,
+          todayDateKey,
+          nowIso: new Date().toISOString(),
+          basePotions,
+          persistentProgress,
+        });
+
+      tx.update(hunterRef, {
+        dungeon: nextDungeon,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (gateWrite.mode === 'create') {
+        tx.set(gateRef, {
+          ...gateWrite.docData,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(gateRef, {
+          ...gateWrite.updateFields,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      return { dungeon: nextDungeon, gate: committedGate, rewardSummary };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path, { depth, choiceId });
   }
 }
 

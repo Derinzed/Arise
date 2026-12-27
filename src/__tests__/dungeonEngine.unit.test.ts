@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyDailyVitalsRegenIfNeeded,
   applyDungeonRunOutcome,
+  applyGateFullClearRewardToRun,
   attemptExplorationChallenge,
   canLeaveCurrentTile,
   canMoveToTile,
@@ -15,7 +16,9 @@ import {
   extractSavedGateActiveRun,
   generateDungeonRun,
   getCurrentTile,
+  getGateFullClearRewardOptions,
   getNormalizedDungeonProgress,
+  isGateFullyCleared,
   isTileCleared,
   moveToAdjacentTile,
   purchaseDungeonShopItem,
@@ -589,6 +592,7 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     // Extract permanent account-bound gate progress & simulate Boss clear saved to Firestore
     const persistent = extractPersistentGateProgress(afterMove);
     expect(persistent.claimedChallengeIds).toContain(expCh.id);
+    expect(persistent.clearedTileIds).toContain(`tile_${firstRun.playerPos.x}_${firstRun.playerPos.y}`);
     expect(persistent.visitedTileIds).toContain(`tile_${adj.x}_${adj.y}`);
     expect(persistent.discoveredTileIds.length).toBeGreaterThanOrEqual(2);
     expect(persistent.totalChallengeCount).toBeGreaterThanOrEqual(8);
@@ -601,6 +605,7 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
         claimedChallengeIds: persistent.claimedChallengeIds,
         discoveredTileIds: persistent.discoveredTileIds,
         visitedTileIds: persistent.visitedTileIds,
+        clearedTileIds: persistent.clearedTileIds,
       },
       todayDateKey: '2026-12-26',
     });
@@ -610,6 +615,13 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     const reStartTile = getCurrentTile(reEntered)!;
     const reExpCh = reStartTile.challenges.find((c) => c.id === expCh.id)!;
     expect(reExpCh.cleared).toBe(true);
+    expect(reStartTile.clearedForTravel).toBe(true);
+    // Because Entrance already has 1 completed challenge, player can immediately travel through it on re-entry!
+    expect(canLeaveCurrentTile(reEntered)).toBe(true);
+    expect(canMoveToTile(reEntered, adj.x, adj.y)).toBe(true);
+    const walkedOut = moveToAdjacentTile(reEntered, adj.x, adj.y).state;
+    expect(walkedOut.playerPos).toEqual(adj);
+
     // Previously visited neighbor tile stays visited & revealed
     expect(reEntered.grid[adj.y][adj.x]!.visited).toBe(true);
     expect(reEntered.grid[adj.y][adj.x]!.revealed).toBe(true);
@@ -618,6 +630,23 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     const bossChallenge = bossTile.challenges.find((c) => c.monster?.isBoss)!;
     expect(bossChallenge.cleared).toBe(true);
     expect(bossChallenge.monster!.hp).toBe(0);
+
+    // Legacy cleared gate (saved before clearedTileIds / claimedChallengeIds existed) still lets player travel along Entrance -> Boss path
+    const legacyReEntry = generateDungeonRun(profile, 1, {
+      seed: 778899,
+      persistentGate: {
+        cleared: true,
+        claimedChallengeIds: [],
+        discoveredTileIds: [],
+        visitedTileIds: [],
+        clearedTileIds: [],
+      },
+      todayDateKey: '2026-12-26',
+    });
+    expect(canLeaveCurrentTile(legacyReEntry)).toBe(true);
+    expect(getCurrentTile(legacyReEntry)!.clearedForTravel).toBe(true);
+    // Side challenges remain unclaimed so player can still explore & loot them once
+    expect(getCurrentTile(legacyReEntry)!.challenges.every((c) => !c.cleared)).toBe(true);
 
     // Attempting an already-claimed exploration challenge or Boss fight yields ZERO duplicate rewards
     const retryExp = attemptExplorationChallenge(reEntered, expCh.id, matchAb.id, () => 0.01).state;
@@ -629,5 +658,192 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
       bossChallenge.id
     ).state;
     expect(retryBoss.activeCombatChallengeId).toBeNull();
+  });
+
+  it('generates uniform difficulty per Gate depth across independent player seeds while weaving unique multi-biome layouts', () => {
+    const playerA = createInitialHunterProfile('hunter_a', 'player_alpha');
+    const playerB = createInitialHunterProfile('hunter_b', 'player_beta');
+
+    const gate1A = generateDungeonRun(playerA, 1, { seed: 111222 });
+    const gate1B = generateDungeonRun(playerB, 1, { seed: 888999 });
+
+    const tilesA = gate1A.grid.flat().filter((t): t is NonNullable<typeof t> => t !== null);
+    const tilesB = gate1B.grid.flat().filter((t): t is NonNullable<typeof t> => t !== null);
+
+    // 1) Procedurally unique layouts & woven multi-biome variety per user
+    const coordsA = tilesA.map((t) => `${t.x},${t.y}`).sort().join('|');
+    const coordsB = tilesB.map((t) => `${t.x},${t.y}`).sort().join('|');
+    expect(coordsA).not.toBe(coordsB);
+
+    const biomesA = new Set(tilesA.map((t) => t.biome));
+    const biomesB = new Set(tilesB.map((t) => t.biome));
+    expect(biomesA.size).toBeGreaterThanOrEqual(2);
+    expect(biomesB.size).toBeGreaterThanOrEqual(2);
+
+    // Same seed deterministically reproduces the exact same biomes
+    const gate1ARepeat = generateDungeonRun(playerA, 1, { seed: 111222 });
+    const repeatBiomes = gate1ARepeat.grid
+      .flat()
+      .filter((t): t is NonNullable<typeof t> => t !== null)
+      .map((t) => `${t.id}:${t.biome}`);
+    expect(repeatBiomes).toEqual(tilesA.map((t) => `${t.id}:${t.biome}`));
+
+    // 2) Uniform Gate 1 difficulty across both players:
+    // Identical room count, total challenge count, combat/exploration split, ratings, hazard damage, and enemy/boss stats!
+    expect(tilesA.length).toBe(tilesB.length);
+    expect(gate1A.totalChallengeCount).toBe(gate1B.totalChallengeCount);
+
+    const allChA = tilesA.flatMap((t) => t.challenges);
+    const allChB = tilesB.flatMap((t) => t.challenges);
+    const expA = allChA.filter((c) => c.type === 'exploration');
+    const expB = allChB.filter((c) => c.type === 'exploration');
+    const mobA = allChA.filter((c) => c.type === 'combat' && !c.monster?.isBoss);
+    const mobB = allChB.filter((c) => c.type === 'combat' && !c.monster?.isBoss);
+    const bossA = allChA.find((c) => c.monster?.isBoss)!.monster!;
+    const bossB = allChB.find((c) => c.monster?.isBoss)!.monster!;
+
+    expect(expA.length).toBe(expB.length);
+    expect(mobA.length).toBe(mobB.length);
+
+    expect(expA.map((c) => c.difficultyRating).sort((x, y) => x - y)).toEqual(
+      expB.map((c) => c.difficultyRating).sort((x, y) => x - y)
+    );
+    expect(expA.map((c) => c.hazardDamage).sort((x, y) => x - y)).toEqual(
+      expB.map((c) => c.hazardDamage).sort((x, y) => x - y)
+    );
+    expect(mobA.map((c) => ({ hp: c.monster!.maxHp, atk: c.monster!.attack, def: c.monster!.defense }))).toEqual(
+      mobB.map((c) => ({ hp: c.monster!.maxHp, atk: c.monster!.attack, def: c.monster!.defense }))
+    );
+    expect({ hp: bossA.maxHp, atk: bossA.attack, def: bossA.defense }).toEqual({
+      hp: bossB.maxHp,
+      atk: bossB.attack,
+      def: bossB.defense,
+    });
+  });
+
+  it('detects 100% Gate completion, offers 2 scaled mastery rewards, and allows post-100% free exploration with zero new challenges', () => {
+    const profile = createInitialHunterProfile('hunter_100', 'master_crawler');
+    const run = generateDungeonRun(profile, 3, { seed: 554433, todayDateKey: '2026-12-26' });
+
+    // Not 100% cleared initially
+    expect(isGateFullyCleared(run)).toBe(false);
+    expect(run.fullClearRewardClaimed).toBe(false);
+
+    // 2 distinct depth-scaled reward choices
+    const [goldChoice, supplyChoice] = getGateFullClearRewardOptions(3);
+    expect(goldChoice.id).toBe('gold_hoard');
+    expect(goldChoice.goldBonus).toBe(90 + 3 * 55);
+    expect(supplyChoice.id).toBe('supply_cache');
+    expect(supplyChoice.restoreFullVitals).toBe(true);
+    expect(supplyChoice.healthPotions).toBeGreaterThanOrEqual(1);
+    expect(supplyChoice.greaterHealthPotions).toBeGreaterThanOrEqual(1);
+    expect(supplyChoice.staminaPotions).toBeGreaterThanOrEqual(2);
+
+    // Clear all challenges except 1 -> still not 100%
+    const allChallengeIds: string[] = [];
+    for (const row of run.grid) {
+      for (const tile of row) {
+        if (!tile) continue;
+        for (const ch of tile.challenges) {
+          allChallengeIds.push(ch.id);
+        }
+      }
+    }
+    expect(allChallengeIds.length).toBe(run.totalChallengeCount);
+
+    const almostDoneWithClearedBoss = generateDungeonRun(profile, 3, {
+      seed: 554433,
+      persistentGate: {
+        cleared: true,
+        claimedChallengeIds: allChallengeIds.slice(1),
+        discoveredTileIds: [],
+        visitedTileIds: [],
+        clearedTileIds: [],
+        fullClearRewardClaimed: false,
+      },
+      todayDateKey: '2026-12-26',
+    });
+    expect(isGateFullyCleared(almostDoneWithClearedBoss)).toBe(false);
+
+    const almostDoneBeforeBoss = generateDungeonRun(profile, 3, {
+      seed: 554433,
+      persistentGate: {
+        cleared: false,
+        claimedChallengeIds: allChallengeIds.slice(0, -1),
+        discoveredTileIds: [],
+        visitedTileIds: [],
+        clearedTileIds: [],
+        fullClearRewardClaimed: false,
+      },
+      todayDateKey: '2026-12-26',
+    });
+    expect(isGateFullyCleared(almostDoneBeforeBoss)).toBe(false);
+
+    // Clear literally every challenge -> 100% cleared detected!
+    const fullyClearedRun = generateDungeonRun(profile, 3, {
+      seed: 554433,
+      persistentGate: {
+        cleared: true,
+        claimedChallengeIds: allChallengeIds,
+        discoveredTileIds: [],
+        visitedTileIds: [],
+        clearedTileIds: [],
+        fullClearRewardClaimed: false,
+      },
+      todayDateKey: '2026-12-26',
+    });
+    expect(isGateFullyCleared(fullyClearedRun)).toBe(true);
+    expect(fullyClearedRun.fullClearRewardClaimed).toBe(false);
+
+    // Claiming Elixir Cache restores 100% HP & Stamina, adds potions, marks claimed, and spawns zero new challenges
+    const depletedFullRun = {
+      ...fullyClearedRun,
+      playerHp: 12,
+      playerStamina: { str: 2, agi: 3, vit: 4, end: 5 },
+    };
+    const afterSupplyClaim = applyGateFullClearRewardToRun(depletedFullRun, 'supply_cache');
+    expect(afterSupplyClaim.fullClearRewardClaimed).toBe(true);
+    expect(afterSupplyClaim.playerHp).toBe(afterSupplyClaim.playerMaxHp);
+    expect(afterSupplyClaim.playerStamina).toEqual(afterSupplyClaim.playerMaxStamina);
+    expect(afterSupplyClaim.healthPotions).toBe(
+      depletedFullRun.healthPotions + supplyChoice.healthPotions
+    );
+    expect(afterSupplyClaim.greaterHealthPotions).toBe(
+      depletedFullRun.greaterHealthPotions + supplyChoice.greaterHealthPotions
+    );
+    expect(afterSupplyClaim.staminaPotions).toBe(
+      depletedFullRun.staminaPotions + supplyChoice.staminaPotions
+    );
+    expect(isGateFullyCleared(afterSupplyClaim)).toBe(true);
+
+    // Claiming Gold Hoard marks claimed without double-adding to run.goldCollected
+    const afterGoldClaim = applyGateFullClearRewardToRun(fullyClearedRun, 'gold_hoard');
+    expect(afterGoldClaim.fullClearRewardClaimed).toBe(true);
+    expect(afterGoldClaim.goldCollected).toBe(fullyClearedRun.goldCollected);
+
+    // Re-entering the 100% mastered Gate keeps reward permanently claimed, all tiles freely explorable, and zero new challenges
+    const persistent = extractPersistentGateProgress(afterSupplyClaim);
+    const reEnteredMastered = generateDungeonRun(profile, 3, {
+      seed: 554433,
+      persistentGate: {
+        cleared: true,
+        claimedChallengeIds: persistent.claimedChallengeIds,
+        discoveredTileIds: persistent.discoveredTileIds,
+        visitedTileIds: persistent.visitedTileIds,
+        clearedTileIds: persistent.clearedTileIds,
+        fullClearRewardClaimed: true,
+      },
+      todayDateKey: '2026-12-26',
+    });
+    expect(isGateFullyCleared(reEnteredMastered)).toBe(true);
+    expect(reEnteredMastered.fullClearRewardClaimed).toBe(true);
+    expect(reEnteredMastered.totalChallengeCount).toBe(allChallengeIds.length);
+    expect(canLeaveCurrentTile(reEnteredMastered)).toBe(true);
+    const allTiles = reEnteredMastered.grid
+      .flat()
+      .filter((t): t is NonNullable<typeof t> => t !== null);
+    expect(allTiles.every((t) => t.clearedForTravel && t.challenges.every((c) => c.cleared))).toBe(
+      true
+    );
   });
 });
