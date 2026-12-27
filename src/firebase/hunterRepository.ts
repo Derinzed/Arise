@@ -619,7 +619,8 @@ export async function completeDungeonGateRun(params: {
   try {
     return await runTransaction(db, async (tx) => {
       // Firestore requires all reads before any writes in a transaction
-      const [hunterSnap, gateSnap] = await Promise.all([tx.get(hunterRef), tx.get(gateRef)]);
+      const hunterSnap = await tx.get(hunterRef);
+      const gateSnap = await tx.get(gateRef);
 
       if (!hunterSnap.exists()) {
         throw new Error('Hunter profile document does not exist in Firestore.');
@@ -664,14 +665,19 @@ export async function completeDungeonGateRun(params: {
     };
     try {
       const [hunterSnap, gateSnap] = await Promise.all([getDoc(hunterRef), getDoc(gateRef)]);
+      const liveHunterData = hunterSnap.exists()
+        ? (hunterSnap.data() as Record<string, unknown>)
+        : null;
       const liveGateData = gateSnap.exists() ? (gateSnap.data() as Record<string, unknown>) : null;
       diag = {
         ...diag,
         hunterExists: hunterSnap.exists(),
+        hunterKeyCount: liveHunterData ? Object.keys(liveHunterData).length : 0,
         gateExists: gateSnap.exists(),
         gateCleared: liveGateData?.cleared ?? null,
         gateClearCount: liveGateData?.clearCount ?? null,
         gateKeyCount: liveGateData ? Object.keys(liveGateData).length : 0,
+        gateHasCreatedAt: Boolean(liveGateData?.createdAt),
       };
     } catch {
       diag = { ...diag, diagReadFailed: true };

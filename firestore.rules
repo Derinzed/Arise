@@ -386,25 +386,33 @@ service cloud.firestore {
       allow update: if isVerifiedHunter()
         && resource != null
         && isValidId(hunterId)
-        && isValidHunterProfile(incoming())
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           (
-            isOwner(hunterId)
-            && incoming().username == existing().username
-            && incoming().schemaVersion == existing().schemaVersion
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'onboardingComplete', 'gender', 'weightKg', 'heightCm', 'age',
-              'unitSystem', 'fitnessLevel', 'equipmentType', 'goals', 'offDays',
-              'level', 'xp', 'totalXp', 'streak', 'longestStreak',
-              'workoutsCompleted', 'specialQuestsCompleted', 'stats',
-              'avatar', 'unlockedGearIds', 'revokedGearIds',
-              'unlockedAchievementIds', 'levelUpRewards', 'lastEvaluatedDate',
-              'activePlanId', 'activeSpecialQuest', 'lastPenaltyNotice', 'dungeon', 'updatedAt'
-            ])
-          ) || isAdmin()
+            (isOwner(hunterId) || isAdmin())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['dungeon', 'updatedAt'])
+            && isValidDungeonMap(incoming().dungeon)
+          ) || (
+            isValidHunterProfile(incoming())
+            && incoming().uid == existing().uid
+            && incoming().createdAt == existing().createdAt
+            && (
+              (
+                isOwner(hunterId)
+                && incoming().username == existing().username
+                && incoming().schemaVersion == existing().schemaVersion
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'onboardingComplete', 'gender', 'weightKg', 'heightCm', 'age',
+                  'unitSystem', 'fitnessLevel', 'equipmentType', 'goals', 'offDays',
+                  'level', 'xp', 'totalXp', 'streak', 'longestStreak',
+                  'workoutsCompleted', 'specialQuestsCompleted', 'stats',
+                  'avatar', 'unlockedGearIds', 'revokedGearIds',
+                  'unlockedAchievementIds', 'levelUpRewards', 'lastEvaluatedDate',
+                  'activePlanId', 'activeSpecialQuest', 'lastPenaltyNotice', 'dungeon', 'updatedAt'
+                ])
+              ) || isAdmin()
+            )
+          )
         );
       allow delete: if isAdmin() && isValidId(hunterId);
 
@@ -480,25 +488,35 @@ service cloud.firestore {
           && resource != null
           && isValidId(hunterId)
           && isValidId(gateId)
-          && isValidSavedGate(incoming())
           && incoming().id == existing().id
           && incoming().hunterId == existing().hunterId
           && incoming().depth == existing().depth
           && incoming().seed == existing().seed
-          && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && exists(/databases/$(database)/documents/hunters/$(hunterId))
           && (
             (
               isOwner(hunterId)
-              && (!existing().cleared || incoming().cleared == true)
-              && incoming().clearCount >= existing().clearCount
               && (
                 // Action 1: Enter/resume/save active run snapshot inside saved gate
-                incoming().diff(existing()).affectedKeys().hasOnly(['activeRun', 'lastEnteredAtIso', 'updatedAt']) ||
-                incoming().diff(existing()).affectedKeys().hasOnly(['activeRun', 'updatedAt']) ||
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['activeRun', 'lastEnteredAtIso', 'updatedAt'])
+                  && (incoming().activeRun == null || isValidSavedGateActiveRun(incoming().activeRun))
+                  && incoming().lastEnteredAtIso is string && incoming().lastEnteredAtIso.size() <= 40
+                ) || (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['activeRun', 'updatedAt'])
+                  && (incoming().activeRun == null || isValidSavedGateActiveRun(incoming().activeRun))
+                ) ||
                 // Action 2: Record gate victory / clear progress
-                incoming().diff(existing()).affectedKeys().hasOnly(['cleared', 'clearCount', 'bestTurns', 'lastClearedAtIso', 'activeRun', 'updatedAt'])
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['cleared', 'clearCount', 'bestTurns', 'lastClearedAtIso', 'activeRun', 'updatedAt'])
+                  && incoming().cleared is bool
+                  && (!('cleared' in existing()) || !existing().cleared || incoming().cleared == true)
+                  && incoming().clearCount is number && incoming().clearCount >= 0 && incoming().clearCount <= 100000
+                  && (!('clearCount' in existing()) || incoming().clearCount >= existing().clearCount)
+                  && incoming().bestTurns is number && incoming().bestTurns >= 0 && incoming().bestTurns <= 100000
+                  && incoming().lastClearedAtIso is string && incoming().lastClearedAtIso.size() <= 40
+                  && (incoming().activeRun == null || isValidSavedGateActiveRun(incoming().activeRun))
+                )
               )
             ) || isAdmin()
           );
