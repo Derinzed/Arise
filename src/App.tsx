@@ -32,12 +32,13 @@ import {
 } from './firebase/authService';
 import { auth } from './firebase/config';
 import {
+  completeDungeonGateRun,
   completeMonthlyPlan,
   createMonthlyPlanDoc,
   ensureSavedDungeonGate,
+  type GateRunOutcomeInput,
   getMonthlyPlan,
   listSavedDungeonGates,
-  recordSavedGateClear,
   updateHunterProfileFields,
   updateMonthlyPlanDays,
   updateMonthlyPlanSchedule,
@@ -105,9 +106,7 @@ function AriseAppShell() {
   const [busy, setBusy] = useState(false);
 
   const profileRef = useRef<HunterProfile | null>(null);
-  const savedGatesRef = useRef<Record<number, SavedDungeonGate>>({});
   profileRef.current = profile;
-  savedGatesRef.current = savedGates;
 
   const [activeView, setActiveView] = useState<ActiveView>('quests');
   const [selectedExercise, setSelectedExercise] = useState<ExerciseDefinition | null>(null);
@@ -860,10 +859,8 @@ function AriseAppShell() {
 
   const handleCompleteGateRun = useCallback(
     async (params: {
-      nextDungeon: DungeonProgress;
-      depth: number;
-      victory: boolean;
-      turnsElapsed: number;
+      fallbackDungeon: DungeonProgress;
+      runOutcome: GateRunOutcomeInput;
       fallbackGateRecord: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>;
       toastMessage: string;
     }) => {
@@ -871,56 +868,20 @@ function AriseAppShell() {
       if (!currentProfile) return;
       setBusy(true);
       try {
-        // 1) Persist hunter dungeon progress (gold, highestGateCleared, kills, runs, potions)
-        await updateHunterProfileFields(currentProfile.uid, { dungeon: params.nextDungeon });
-        setProfile((prev) => (prev ? { ...prev, dungeon: params.nextDungeon } : prev));
+        const gateId = getGateDocId(params.runOutcome.depth);
+        const { dungeon: committedDungeon, gate: committedGate } = await completeDungeonGateRun({
+          hunterId: currentProfile.uid,
+          gateId,
+          fallbackDungeon: params.fallbackDungeon,
+          fallbackGateRecord: params.fallbackGateRecord,
+          runOutcome: params.runOutcome,
+        });
 
-        // 2) Persist per-user saved gate clear / clear activeRun snapshot
-        const gateId = getGateDocId(params.depth);
-        let existingGate = savedGatesRef.current[params.depth];
-        if (!existingGate) {
-          existingGate = await ensureSavedDungeonGate({
-            ...params.fallbackGateRecord,
-            activeRun: null,
-          });
-        }
-
-        if (params.victory) {
-          const nextClearCount = (existingGate.clearCount ?? 0) + 1;
-          const nextBestTurns =
-            existingGate.bestTurns > 0
-              ? Math.min(existingGate.bestTurns, Math.max(1, params.turnsElapsed))
-              : Math.max(1, params.turnsElapsed);
-          const clearedAtIso = new Date().toISOString();
-
-          await recordSavedGateClear(currentProfile.uid, gateId, {
-            clearCount: nextClearCount,
-            bestTurns: nextBestTurns,
-            lastClearedAtIso: clearedAtIso,
-          });
-
-          setSavedGates((prev) => ({
-            ...prev,
-            [params.depth]: {
-              ...existingGate,
-              cleared: true,
-              clearCount: nextClearCount,
-              bestTurns: nextBestTurns,
-              lastClearedAtIso: clearedAtIso,
-              activeRun: null,
-            },
-          }));
-        } else {
-          await updateSavedGateActiveRun(currentProfile.uid, gateId, null);
-          setSavedGates((prev) => ({
-            ...prev,
-            [params.depth]: {
-              ...existingGate,
-              activeRun: null,
-            },
-          }));
-        }
-
+        setProfile((prev) => (prev ? { ...prev, dungeon: committedDungeon } : prev));
+        setSavedGates((prev) => ({
+          ...prev,
+          [committedGate.depth]: committedGate,
+        }));
         showToast(params.toastMessage);
       } finally {
         setBusy(false);

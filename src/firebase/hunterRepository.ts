@@ -13,7 +13,11 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { createInitialHunterProfile, hydrateHunterProfile } from '../lib/profileMigration';
+import {
+  createInitialHunterProfile,
+  DEFAULT_DUNGEON_PROGRESS,
+  hydrateHunterProfile,
+} from '../lib/profileMigration';
 import type {
   AdminRecord,
   DungeonProgress,
@@ -444,6 +448,238 @@ export async function updateSavedGateActiveRun(
   }
 }
 
+export interface GateRunOutcomeInput {
+  depth: number;
+  victory: boolean;
+  goldCollected: number;
+  monstersSlain: number;
+  turnsElapsed: number;
+  healthPotions: number;
+  greaterHealthPotions: number;
+  staminaPotions: number;
+}
+
+export interface GateCompletionCommitPayloads {
+  nextDungeon: DungeonProgress;
+  committedGate: SavedDungeonGate;
+  gateWrite:
+    | {
+        mode: 'create';
+        docData: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>;
+      }
+    | {
+        mode: 'update';
+        updateFields: Record<string, unknown>;
+      };
+}
+
+/**
+ * Pure, deterministic builder for the atomic Firestore transaction that commits a completed
+ * (victory, defeat, or retreat) Gate run to both `/hunters/{uid}` and `/hunters/{uid}/gates/{gateId}`.
+ * Computes all monotonic counters (`highestGateCleared`, `clearCount`, `bestTurns`, `gold`)
+ * directly from live Firestore snapshots so stale client state can never trigger rule rejections.
+ */
+export function buildGateCompletionCommitPayloads(params: {
+  liveHunterDungeon: Partial<DungeonProgress> | null | undefined;
+  fallbackDungeon: DungeonProgress;
+  liveGate: SavedDungeonGate | null | undefined;
+  fallbackGateRecord: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>;
+  runOutcome: GateRunOutcomeInput;
+  nowIso: string;
+}): GateCompletionCommitPayloads {
+  const { liveHunterDungeon, fallbackDungeon, liveGate, fallbackGateRecord, runOutcome, nowIso } =
+    params;
+
+  const safeDepth = clampInt(runOutcome.depth, 1, 10_000, 1);
+  const safeTurns = clampInt(runOutcome.turnsElapsed, 1, 100_000, 1);
+  const safeNowIso = nowIso.slice(0, 40);
+
+  const mergedBase: DungeonProgress = {
+    ...DEFAULT_DUNGEON_PROGRESS,
+    ...fallbackDungeon,
+    ...(liveHunterDungeon ?? {}),
+    ownedShopItemIds: Array.isArray(liveHunterDungeon?.ownedShopItemIds)
+      ? liveHunterDungeon.ownedShopItemIds
+      : fallbackDungeon.ownedShopItemIds,
+    equippedExplorationAbilityIds: Array.isArray(liveHunterDungeon?.equippedExplorationAbilityIds)
+      ? liveHunterDungeon.equippedExplorationAbilityIds
+      : fallbackDungeon.equippedExplorationAbilityIds,
+    equippedCombatAbilityIds: Array.isArray(liveHunterDungeon?.equippedCombatAbilityIds)
+      ? liveHunterDungeon.equippedCombatAbilityIds
+      : fallbackDungeon.equippedCombatAbilityIds,
+  };
+
+  const baseGold = clampInt(mergedBase.gold, 0, 100_000_000, 0);
+  const baseHighest = clampInt(mergedBase.highestGateCleared, 0, 10_000, 0);
+  const baseMonsters = clampInt(mergedBase.totalMonstersSlain, 0, 1_000_000, 0);
+  const baseRuns = clampInt(mergedBase.totalRuns, 0, 1_000_000, 0);
+
+  const rawGold = Math.max(0, Math.round(runOutcome.goldCollected || 0));
+  const earnedGold = runOutcome.victory ? rawGold : Math.floor(rawGold * 0.5);
+  const slain = Math.max(0, Math.round(runOutcome.monstersSlain || 0));
+
+  const nextDungeon = sanitizeDungeonProgressForFirestore({
+    ...mergedBase,
+    gold: Math.min(100_000_000, baseGold + earnedGold),
+    highestGateCleared: runOutcome.victory ? Math.max(baseHighest, safeDepth) : baseHighest,
+    totalMonstersSlain: Math.min(1_000_000, baseMonsters + slain),
+    totalRuns: Math.min(1_000_000, baseRuns + 1),
+    healthPotions: clampInt(runOutcome.healthPotions, 0, 999, 0),
+    greaterHealthPotions: clampInt(runOutcome.greaterHealthPotions, 0, 999, 0),
+    staminaPotions: clampInt(runOutcome.staminaPotions, 0, 999, 0),
+  });
+
+  if (!liveGate) {
+    const cleanNewGate: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'> = {
+      id: fallbackGateRecord.id,
+      hunterId: fallbackGateRecord.hunterId,
+      depth: safeDepth,
+      seed: clampInt(fallbackGateRecord.seed, 1, 2_147_483_646, 1),
+      gateRank: fallbackGateRecord.gateRank,
+      realmName: fallbackGateRecord.realmName.slice(0, 80) || `Gate ${safeDepth}`,
+      bossName: fallbackGateRecord.bossName.slice(0, 80) || 'Gate Boss',
+      tileCount: clampInt(fallbackGateRecord.tileCount, 1, 25, 8),
+      cleared: Boolean(runOutcome.victory),
+      clearCount: runOutcome.victory ? 1 : 0,
+      bestTurns: runOutcome.victory ? safeTurns : 0,
+      lastEnteredAtIso: (fallbackGateRecord.lastEnteredAtIso || safeNowIso).slice(0, 40),
+      lastClearedAtIso: runOutcome.victory ? safeNowIso : '',
+      activeRun: null,
+    };
+    return {
+      nextDungeon,
+      committedGate: cleanNewGate,
+      gateWrite: {
+        mode: 'create',
+        docData: cleanNewGate,
+      },
+    };
+  }
+
+  if (runOutcome.victory) {
+    const liveClearCount = clampInt(liveGate.clearCount, 0, 99_999, 0);
+    const nextClearCount = Math.max(1, liveClearCount + 1);
+    const liveBestTurns = clampInt(liveGate.bestTurns, 0, 100_000, 0);
+    const nextBestTurns = liveBestTurns > 0 ? Math.min(liveBestTurns, safeTurns) : safeTurns;
+
+    const updateFields = {
+      cleared: true,
+      clearCount: nextClearCount,
+      bestTurns: nextBestTurns,
+      lastClearedAtIso: safeNowIso,
+      activeRun: null,
+    };
+    return {
+      nextDungeon,
+      committedGate: {
+        ...liveGate,
+        ...updateFields,
+      },
+      gateWrite: {
+        mode: 'update',
+        updateFields,
+      },
+    };
+  }
+
+  return {
+    nextDungeon,
+    committedGate: {
+      ...liveGate,
+      activeRun: null,
+    },
+    gateWrite: {
+      mode: 'update',
+      updateFields: {
+        activeRun: null,
+      },
+    },
+  };
+}
+
+/**
+ * Atomically saves a completed Gate run (boss victory, defeat, or retreat) across BOTH
+ * `/hunters/{hunterId}` (dungeon gold, highestGateCleared, kills, runs, potions) and
+ * `/hunters/{hunterId}/gates/{gateId}` (cleared flag, clearCount, bestTurns, activeRun: null)
+ * inside a single Firestore transaction so partial writes and stale-counter rule rejections
+ * can never occur.
+ */
+export async function completeDungeonGateRun(params: {
+  hunterId: string;
+  gateId: string;
+  fallbackDungeon: DungeonProgress;
+  fallbackGateRecord: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>;
+  runOutcome: GateRunOutcomeInput;
+}): Promise<{ dungeon: DungeonProgress; gate: SavedDungeonGate }> {
+  const { hunterId, gateId, fallbackDungeon, fallbackGateRecord, runOutcome } = params;
+  const path = `hunters/${hunterId}/gates/${gateId}`;
+  const hunterRef = doc(db, 'hunters', hunterId);
+  const gateRef = doc(db, 'hunters', hunterId, 'gates', gateId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      // Firestore requires all reads before any writes in a transaction
+      const [hunterSnap, gateSnap] = await Promise.all([tx.get(hunterRef), tx.get(gateRef)]);
+
+      if (!hunterSnap.exists()) {
+        throw new Error('Hunter profile document does not exist in Firestore.');
+      }
+
+      const rawHunter = hunterSnap.data() as Partial<HunterProfile>;
+      const liveGate = gateSnap.exists() ? (gateSnap.data() as SavedDungeonGate) : null;
+
+      const { nextDungeon, committedGate, gateWrite } = buildGateCompletionCommitPayloads({
+        liveHunterDungeon: rawHunter.dungeon,
+        fallbackDungeon,
+        liveGate,
+        fallbackGateRecord,
+        runOutcome,
+        nowIso: new Date().toISOString(),
+      });
+
+      tx.update(hunterRef, {
+        dungeon: nextDungeon,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (gateWrite.mode === 'create') {
+        tx.set(gateRef, {
+          ...gateWrite.docData,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(gateRef, {
+          ...gateWrite.updateFields,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      return { dungeon: nextDungeon, gate: committedGate };
+    });
+  } catch (error) {
+    let diag: Record<string, unknown> = {
+      depth: runOutcome.depth,
+      victory: runOutcome.victory,
+    };
+    try {
+      const [hunterSnap, gateSnap] = await Promise.all([getDoc(hunterRef), getDoc(gateRef)]);
+      const liveGateData = gateSnap.exists() ? (gateSnap.data() as Record<string, unknown>) : null;
+      diag = {
+        ...diag,
+        hunterExists: hunterSnap.exists(),
+        gateExists: gateSnap.exists(),
+        gateCleared: liveGateData?.cleared ?? null,
+        gateClearCount: liveGateData?.clearCount ?? null,
+        gateKeyCount: liveGateData ? Object.keys(liveGateData).length : 0,
+      };
+    } catch {
+      diag = { ...diag, diagReadFailed: true };
+    }
+    handleFirestoreError(error, OperationType.WRITE, path, diag);
+  }
+}
+
 export async function recordSavedGateClear(
   hunterId: string,
   gateId: string,
@@ -454,14 +690,32 @@ export async function recordSavedGateClear(
   }
 ): Promise<void> {
   const path = `hunters/${hunterId}/gates/${gateId}`;
+  const ref = doc(db, 'hunters', hunterId, 'gates', gateId);
   try {
-    await updateDoc(doc(db, 'hunters', hunterId, 'gates', gateId), {
-      cleared: true,
-      clearCount: clampInt(params.clearCount, 1, 100_000, 1),
-      bestTurns: clampInt(params.bestTurns, 0, 100_000, 0),
-      lastClearedAtIso: params.lastClearedAtIso.slice(0, 40),
-      activeRun: null,
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) {
+        throw new Error(`Saved gate document ${gateId} does not exist.`);
+      }
+      const live = snap.data() as Partial<SavedDungeonGate>;
+      const liveClearCount = clampInt(live.clearCount, 0, 99_999, 0);
+      const safeClearCount = Math.max(
+        liveClearCount + 1,
+        clampInt(params.clearCount, 1, 100_000, 1)
+      );
+      const liveBestTurns = clampInt(live.bestTurns, 0, 100_000, 0);
+      const candidateTurns = clampInt(params.bestTurns, 1, 100_000, 1);
+      const safeBestTurns =
+        liveBestTurns > 0 ? Math.min(liveBestTurns, candidateTurns) : candidateTurns;
+
+      tx.update(ref, {
+        cleared: true,
+        clearCount: safeClearCount,
+        bestTurns: safeBestTurns,
+        lastClearedAtIso: params.lastClearedAtIso.slice(0, 40),
+        activeRun: null,
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);

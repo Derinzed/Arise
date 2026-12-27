@@ -1116,8 +1116,16 @@ export function getActiveCombatChallenge(state: DungeonRunState): TileChallenge 
 }
 
 /**
- * Tile Exit Rule: Before leaving a tile, the player must clear at least 1 challenge
- * on the current tile and must not be engaged in active turn-based combat.
+ * Returns true when a dungeon tile has been visited and has at least 1 cleared challenge.
+ * Players can always return backwards into adjacent cleared tiles.
+ */
+export function isTileCleared(tile: DungeonTileNode | null | undefined): boolean {
+  return Boolean(tile && tile.visited && tile.challenges.some((c) => c.cleared));
+}
+
+/**
+ * Tile Exit Rule: Before advancing into a new/uncleared tile, the player must clear at least 1
+ * challenge on the current tile and must not be engaged in active turn-based combat.
  */
 export function canLeaveCurrentTile(state: DungeonRunState): boolean {
   if (state.status !== 'exploring') return false;
@@ -1125,6 +1133,28 @@ export function canLeaveCurrentTile(state: DungeonRunState): boolean {
   const tile = getCurrentTile(state);
   if (!tile) return false;
   return tile.challenges.some((c) => c.cleared);
+}
+
+/**
+ * Returns true if the player can move from their current tile to (targetX, targetY).
+ * Advancing into a new tile requires clearing at least 1 challenge in the current tile,
+ * whereas returning backwards into an adjacent cleared tile is always allowed outside combat.
+ */
+export function canMoveToTile(
+  state: DungeonRunState,
+  targetX: number,
+  targetY: number
+): boolean {
+  if (state.status !== 'exploring') return false;
+  if (state.activeCombatChallengeId !== null) return false;
+
+  const dist = Math.abs(targetX - state.playerPos.x) + Math.abs(targetY - state.playerPos.y);
+  if (dist !== 1) return false;
+
+  const dest = state.grid[targetY]?.[targetX];
+  if (!dest) return false;
+
+  return canLeaveCurrentTile(state) || isTileCleared(dest);
 }
 
 /**
@@ -1155,8 +1185,10 @@ export function estimateExplorationChance(
 }
 
 /**
- * Moves the player to an adjacent connected tile once at least 1 challenge on the current tile is cleared.
- * Recovers a modest +4 stamina across all 4 attribute pools during travel.
+ * Moves the player to an adjacent connected tile.
+ * - Advancing into a new/uncleared tile requires clearing at least 1 challenge on the current tile.
+ * - Returning backwards into any adjacent cleared tile is always allowed outside active combat.
+ * Recovers a modest +4 stamina across all 4 attribute pools when discovering an unvisited tile.
  */
 export function moveToAdjacentTile(
   prevState: DungeonRunState,
@@ -1189,12 +1221,15 @@ export function moveToAdjacentTile(
     return { state: prevState, events: [] };
   }
 
-  if (!canLeaveCurrentTile(prevState)) {
+  const currentCleared = canLeaveCurrentTile(prevState);
+  const destCleared = isTileCleared(dest);
+
+  if (!currentCleared && !destCleared) {
     const entry = appendLog(
       prevState.log,
       prevState.nextLogId,
       'system',
-      'Clear at least 1 challenge in this tile before moving to an adjacent tile.'
+      'Clear at least 1 challenge in this tile before advancing to a new tile (you can still return to any adjacent cleared tile).'
     );
     return {
       state: { ...prevState, log: entry.log, nextLogId: entry.nextLogId },
@@ -1202,20 +1237,27 @@ export function moveToAdjacentTile(
     };
   }
 
+  const isFirstVisit = !dest.visited;
+  const isBacktrackFromUncleared = !currentCleared && destCleared;
+
   const nextPos: GridPoint = { x: targetX, y: targetY };
   const nextGrid = revealNeighbors(prevState.grid, nextPos);
-  const nextStamina: AttributeStamina = {
-    str: Math.min(prevState.playerMaxStamina.str, prevState.playerStamina.str + 4),
-    agi: Math.min(prevState.playerMaxStamina.agi, prevState.playerStamina.agi + 4),
-    vit: Math.min(prevState.playerMaxStamina.vit, prevState.playerStamina.vit + 4),
-    end: Math.min(prevState.playerMaxStamina.end, prevState.playerStamina.end + 4),
-  };
-  const entry = appendLog(
-    prevState.log,
-    prevState.nextLogId,
-    'system',
-    `Entered ${dest.name} (${dest.challenges.length} challenge${dest.challenges.length === 1 ? '' : 's'} detected · +4 all STA).`
-  );
+  const nextStamina: AttributeStamina = isFirstVisit
+    ? {
+        str: Math.min(prevState.playerMaxStamina.str, prevState.playerStamina.str + 4),
+        agi: Math.min(prevState.playerMaxStamina.agi, prevState.playerStamina.agi + 4),
+        vit: Math.min(prevState.playerMaxStamina.vit, prevState.playerStamina.vit + 4),
+        end: Math.min(prevState.playerMaxStamina.end, prevState.playerStamina.end + 4),
+      }
+    : prevState.playerStamina;
+
+  const moveMessage = isFirstVisit
+    ? `Entered ${dest.name} (${dest.challenges.length} challenge${dest.challenges.length === 1 ? '' : 's'} detected · +4 all STA).`
+    : isBacktrackFromUncleared
+      ? `Backtracked to cleared tile ${dest.name}.`
+      : `Returned to ${dest.name}.`;
+
+  const entry = appendLog(prevState.log, prevState.nextLogId, 'system', moveMessage);
 
   return {
     state: {

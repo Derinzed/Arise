@@ -3,6 +3,7 @@ import {
   applyDungeonRunOutcome,
   attemptExplorationChallenge,
   canLeaveCurrentTile,
+  canMoveToTile,
   computePlayerCombatStats,
   createSavedGateRecord,
   equipDungeonAbility,
@@ -13,6 +14,7 @@ import {
   generateDungeonRun,
   getCurrentTile,
   getNormalizedDungeonProgress,
+  isTileCleared,
   moveToAdjacentTile,
   purchaseDungeonShopItem,
   restInDungeonChamber,
@@ -161,22 +163,26 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     expect(afterRest.playerHp).toBeLessThan(agiClear.playerHp);
   });
 
-  it('locks tile exit until at least 1 challenge on the current tile is cleared', () => {
+  it('locks forward exit until 1 challenge is cleared, while always allowing return backwards to adjacent cleared tiles', () => {
     const profile = createInitialHunterProfile('hunter_02', 'tile_explorer');
     const run = generateDungeonRun(profile, 1, createTestRng(42));
+    const startPos = run.playerPos;
     const startTile = getCurrentTile(run)!;
 
     const adj = [
-      { x: run.playerPos.x + 1, y: run.playerPos.y },
-      { x: run.playerPos.x - 1, y: run.playerPos.y },
-      { x: run.playerPos.x, y: run.playerPos.y + 1 },
-      { x: run.playerPos.x, y: run.playerPos.y - 1 },
+      { x: startPos.x + 1, y: startPos.y },
+      { x: startPos.x - 1, y: startPos.y },
+      { x: startPos.x, y: startPos.y + 1 },
+      { x: startPos.x, y: startPos.y - 1 },
     ].find((pt) => run.grid[pt.y]?.[pt.x] !== null)!;
 
+    // On Entrance with 0 cleared challenges, cannot leave to uncleared adjacent tile
     expect(canLeaveCurrentTile(run)).toBe(false);
+    expect(canMoveToTile(run, adj.x, adj.y)).toBe(false);
     const blockedMove = moveToAdjacentTile(run, adj.x, adj.y).state;
-    expect(blockedMove.playerPos).toEqual(run.playerPos);
+    expect(blockedMove.playerPos).toEqual(startPos);
 
+    // Clear 1 challenge on Entrance -> Entrance is now cleared and player can advance into adj
     const expCh = startTile.challenges.find((c) => c.type === 'exploration')!;
     const matchingAb = run.equippedExplorationAbilities.find((a) => a.stat === expCh.focusStat)!;
     const afterClear = attemptExplorationChallenge(run, expCh.id, matchingAb.id, () => 0.05).state;
@@ -184,9 +190,46 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
     expect(afterClear.challengesCleared).toBe(1);
     expect(afterClear.goldCollected).toBeGreaterThan(0);
     expect(canLeaveCurrentTile(afterClear)).toBe(true);
+    expect(isTileCleared(getCurrentTile(afterClear))).toBe(true);
+    expect(canMoveToTile(afterClear, adj.x, adj.y)).toBe(true);
 
     const moved = moveToAdjacentTile(afterClear, adj.x, adj.y).state;
     expect(moved.playerPos).toEqual(adj);
+
+    // Now on new uncleared tile (0 challenges cleared here):
+    expect(canLeaveCurrentTile(moved)).toBe(false);
+
+    // Advancing to any OTHER uncleared neighbor is still blocked
+    const nextUncleared = [
+      { x: adj.x + 1, y: adj.y },
+      { x: adj.x - 1, y: adj.y },
+      { x: adj.x, y: adj.y + 1 },
+      { x: adj.x, y: adj.y - 1 },
+    ].find(
+      (pt) =>
+        (pt.x !== startPos.x || pt.y !== startPos.y) &&
+        moved.grid[pt.y]?.[pt.x] !== null &&
+        !isTileCleared(moved.grid[pt.y]?.[pt.x])
+    );
+    if (nextUncleared) {
+      expect(canMoveToTile(moved, nextUncleared.x, nextUncleared.y)).toBe(false);
+      const blockedForward = moveToAdjacentTile(moved, nextUncleared.x, nextUncleared.y).state;
+      expect(blockedForward.playerPos).toEqual(adj);
+    }
+
+    // Returning backwards to the cleared Entrance tile IS allowed (and does not grant free stamina)
+    expect(canMoveToTile(moved, startPos.x, startPos.y)).toBe(true);
+    const staminaBeforeBacktrack = {
+      ...moved.playerStamina,
+      str: Math.max(0, moved.playerStamina.str - 10),
+    };
+    const backtracked = moveToAdjacentTile(
+      { ...moved, playerStamina: staminaBeforeBacktrack },
+      startPos.x,
+      startPos.y
+    ).state;
+    expect(backtracked.playerPos).toEqual(startPos);
+    expect(backtracked.playerStamina).toEqual(staminaBeforeBacktrack);
   });
 
   it('scales in-game STR/AGI/VIT/END & per-stat stamina pools directly from exercises AND equipped Quest + Store gear', () => {

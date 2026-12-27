@@ -35,11 +35,13 @@ import {
 } from '../data/config/abilities';
 import { DUNGEON_SHOP_ITEMS, getGateThemeForDepth } from '../data/config/dungeon';
 import { getRankForLevel } from '../data/config/progression';
+import { formatFirestoreUserError } from '../firebase/errors';
+import type { GateRunOutcomeInput } from '../firebase/hunterRepository';
 import { playDungeonSound } from '../lib/dungeonAudio';
 import {
-  applyDungeonRunOutcome,
   attemptExplorationChallenge,
   canLeaveCurrentTile,
+  canMoveToTile,
   computePlayerCombatStats,
   createSavedGateRecord,
   type DungeonEventType,
@@ -56,6 +58,7 @@ import {
   getCurrentTile,
   getNormalizedDungeonProgress,
   isAnyStaminaBelowMax,
+  isTileCleared,
   moveToAdjacentTile,
   purchaseDungeonShopItem,
   restInDungeonChamber,
@@ -86,10 +89,8 @@ interface Props {
     lastEnteredAtIso?: string
   ) => Promise<void>;
   onCompleteGateRun: (params: {
-    nextDungeon: DungeonProgress;
-    depth: number;
-    victory: boolean;
-    turnsElapsed: number;
+    fallbackDungeon: DungeonProgress;
+    runOutcome: GateRunOutcomeInput;
     fallbackGateRecord: Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'>;
     toastMessage: string;
   }) => Promise<void>;
@@ -172,8 +173,27 @@ export const DungeonView: React.FC<Props> = ({
   const [runSaveState, setRunSaveState] = useState<RunSaveState>('idle');
   const [runSaveError, setRunSaveError] = useState('');
   const committedRunRef = useRef(false);
-  const pendingOutcomeRef = useRef<DungeonProgress | null>(null);
   const lastSavedTurnsRef = useRef<number>(-1);
+  const runSessionIdRef = useRef<number>(0);
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const autoSaveInFlightRef = useRef<Promise<void> | null>(null);
+
+  const cancelAndFlushAutoSave = useCallback(async (invalidateSession: boolean) => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    if (invalidateSession) {
+      runSessionIdRef.current += 1;
+    }
+    if (autoSaveInFlightRef.current) {
+      try {
+        await autoSaveInFlightRef.current;
+      } catch {
+        // Background snapshot save errors are non-fatal before terminal commit
+      }
+    }
+  }, []);
 
   const maxUnlockedDepth = useMemo(() => {
     const highestSavedCleared = Object.values(savedGates).reduce(
@@ -207,13 +227,9 @@ export const DungeonView: React.FC<Props> = ({
     setSelectedChallengeId(nextUncleared?.id ?? null);
   }, [activeRun, selectedChallengeId]);
 
-  // Persist run outcome to Firestore cleanly with explicit saving/saved/retry status
+  // Persist run outcome atomically to Firestore with explicit saving/saved/retry status
   const commitRunOutcome = useCallback(
     async (runToCommit: DungeonRunState) => {
-      const nextProgress =
-        pendingOutcomeRef.current ?? applyDungeonRunOutcome(dungeon, runToCommit);
-      pendingOutcomeRef.current = nextProgress;
-
       const earned =
         runToCommit.status === 'victory'
           ? runToCommit.goldCollected
@@ -227,11 +243,19 @@ export const DungeonView: React.FC<Props> = ({
       setRunSaveState('saving');
       setRunSaveError('');
       try {
+        await cancelAndFlushAutoSave(true);
         await onCompleteGateRun({
-          nextDungeon: nextProgress,
-          depth: runToCommit.depth,
-          victory: runToCommit.status === 'victory',
-          turnsElapsed: runToCommit.turnsElapsed,
+          fallbackDungeon: dungeon,
+          runOutcome: {
+            depth: runToCommit.depth,
+            victory: runToCommit.status === 'victory',
+            goldCollected: runToCommit.goldCollected,
+            monstersSlain: runToCommit.monstersSlain,
+            turnsElapsed: runToCommit.turnsElapsed,
+            healthPotions: runToCommit.healthPotions,
+            greaterHealthPotions: runToCommit.greaterHealthPotions,
+            staminaPotions: runToCommit.staminaPotions,
+          },
           fallbackGateRecord: createSavedGateRecord(profile.uid, runToCommit, false),
           toastMessage: msg,
         });
@@ -242,13 +266,14 @@ export const DungeonView: React.FC<Props> = ({
       } catch (err) {
         setRunSaveState('error');
         setRunSaveError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to save gate progress. Check your connection and retry.'
+          formatFirestoreUserError(
+            err,
+            'Unable to save gate progress. Check your connection and retry.'
+          )
         );
       }
     },
-    [dungeon, onCompleteGateRun, profile.uid]
+    [cancelAndFlushAutoSave, dungeon, onCompleteGateRun, profile.uid]
   );
 
   useEffect(() => {
@@ -260,18 +285,43 @@ export const DungeonView: React.FC<Props> = ({
 
   // Debounced auto-save of in-gate snapshot so players can resume if they leave or reload
   useEffect(() => {
-    if (!activeRun || activeRun.status !== 'exploring') return;
+    if (!activeRun || activeRun.status !== 'exploring') {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      return;
+    }
     if (activeRun.turnsElapsed === lastSavedTurnsRef.current) return;
 
-    const timer = window.setTimeout(() => {
-      lastSavedTurnsRef.current = activeRun.turnsElapsed;
-      const snapshot = extractSavedGateActiveRun(activeRun);
-      void onSaveGateActiveRun(activeRun.depth, snapshot).catch((err) => {
-        console.warn('Background gate snapshot save failed:', err);
-      });
-    }, 1500);
+    const sessionId = runSessionIdRef.current;
+    const depth = activeRun.depth;
+    const turns = activeRun.turnsElapsed;
+    const snapshot = extractSavedGateActiveRun(activeRun);
 
-    return () => window.clearTimeout(timer);
+    const timer = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      if (sessionId !== runSessionIdRef.current) return;
+      lastSavedTurnsRef.current = turns;
+      const savePromise = onSaveGateActiveRun(depth, snapshot)
+        .catch((err) => {
+          console.warn('Background gate snapshot save failed:', err);
+        })
+        .finally(() => {
+          if (autoSaveInFlightRef.current === savePromise) {
+            autoSaveInFlightRef.current = null;
+          }
+        });
+      autoSaveInFlightRef.current = savePromise;
+    }, 1500);
+    autoSaveTimerRef.current = timer;
+
+    return () => {
+      window.clearTimeout(timer);
+      if (autoSaveTimerRef.current === timer) {
+        autoSaveTimerRef.current = null;
+      }
+    };
   }, [activeRun, onSaveGateActiveRun]);
 
   const playEvents = useCallback(
@@ -302,8 +352,8 @@ export const DungeonView: React.FC<Props> = ({
       if (enteringGate) return;
       setEnteringGate(true);
       setHubNotice('');
+      await cancelAndFlushAutoSave(true);
       committedRunRef.current = false;
-      pendingOutcomeRef.current = null;
       setRunSaveState('idle');
       setRunSaveError('');
 
@@ -355,15 +405,21 @@ export const DungeonView: React.FC<Props> = ({
         playDungeonSound('step', muted);
       } catch (err) {
         setHubNotice(
-          err instanceof Error
-            ? `Could not initialize saved gate: ${err.message}`
-            : 'Could not open Gate. Please try again.'
+          `Could not initialize saved gate: ${formatFirestoreUserError(err, 'Please try again.')}`
         );
       } finally {
         setEnteringGate(false);
       }
     },
-    [enteringGate, savedGates, profile, muted, onEnsureSavedGate, onSaveGateActiveRun]
+    [
+      cancelAndFlushAutoSave,
+      enteringGate,
+      savedGates,
+      profile,
+      muted,
+      onEnsureSavedGate,
+      onSaveGateActiveRun,
+    ]
   );
 
   const handleMoveToTile = useCallback(
@@ -447,37 +503,37 @@ export const DungeonView: React.FC<Props> = ({
   const handleSaveAndPause = useCallback(async () => {
     if (!activeRun || activeRun.status !== 'exploring') return;
     try {
+      await cancelAndFlushAutoSave(true);
       const snapshot = extractSavedGateActiveRun(activeRun);
       await onSaveGateActiveRun(activeRun.depth, snapshot);
       setHubNotice(`Gate ${activeRun.depth} progress saved. Resume anytime from the Gate Hub.`);
       setActiveRun(null);
     } catch (err) {
       setHubNotice(
-        err instanceof Error ? `Failed to pause & save gate: ${err.message}` : 'Failed to save gate.'
+        `Failed to pause & save gate: ${formatFirestoreUserError(err, 'Failed to save gate.')}`
       );
     }
-  }, [activeRun, onSaveGateActiveRun]);
+  }, [activeRun, cancelAndFlushAutoSave, onSaveGateActiveRun]);
 
   const handleRetreat = useCallback(async () => {
     if (!activeRun) return;
     if (activeRun.status === 'exploring' && !committedRunRef.current) {
       committedRunRef.current = true;
       const keptGold = Math.floor(activeRun.goldCollected * 0.5);
-      const nextProgress: DungeonProgress = {
-        ...dungeon,
-        gold: Math.min(100_000_000, dungeon.gold + keptGold),
-        totalMonstersSlain: dungeon.totalMonstersSlain + activeRun.monstersSlain,
-        totalRuns: dungeon.totalRuns + 1,
-        healthPotions: activeRun.healthPotions,
-        greaterHealthPotions: activeRun.greaterHealthPotions,
-        staminaPotions: activeRun.staminaPotions,
-      };
       try {
+        await cancelAndFlushAutoSave(true);
         await onCompleteGateRun({
-          nextDungeon: nextProgress,
-          depth: activeRun.depth,
-          victory: false,
-          turnsElapsed: activeRun.turnsElapsed,
+          fallbackDungeon: dungeon,
+          runOutcome: {
+            depth: activeRun.depth,
+            victory: false,
+            goldCollected: activeRun.goldCollected,
+            monstersSlain: activeRun.monstersSlain,
+            turnsElapsed: activeRun.turnsElapsed,
+            healthPotions: activeRun.healthPotions,
+            greaterHealthPotions: activeRun.greaterHealthPotions,
+            staminaPotions: activeRun.staminaPotions,
+          },
           fallbackGateRecord: createSavedGateRecord(profile.uid, activeRun, false),
           toastMessage:
             keptGold > 0 ? `Retreated safely with +${keptGold} Gold.` : 'Retreated from the Gate.',
@@ -485,13 +541,13 @@ export const DungeonView: React.FC<Props> = ({
       } catch (err) {
         committedRunRef.current = false;
         setHubNotice(
-          err instanceof Error ? `Could not save retreat: ${err.message}` : 'Could not save retreat.'
+          `Could not save retreat: ${formatFirestoreUserError(err, 'Please try again.')}`
         );
         return;
       }
     }
     setActiveRun(null);
-  }, [activeRun, dungeon, onCompleteGateRun, profile.uid]);
+  }, [activeRun, cancelAndFlushAutoSave, dungeon, onCompleteGateRun, profile.uid]);
 
   // Keyboard shortcuts during active run (1-4 for active 4 abilities, 5 for Catch Breath, WASD/Arrows to travel tiles)
   useEffect(() => {
@@ -587,6 +643,15 @@ export const DungeonView: React.FC<Props> = ({
     const currentTile = getCurrentTile(activeRun);
     const activeCombat = getActiveCombatChallenge(activeRun);
     const canLeave = canLeaveCurrentTile(activeRun);
+    const hasClearedAdjacent =
+      activeRun.status === 'exploring' &&
+      activeRun.activeCombatChallengeId === null &&
+      [
+        [activeRun.playerPos.x + 1, activeRun.playerPos.y],
+        [activeRun.playerPos.x - 1, activeRun.playerPos.y],
+        [activeRun.playerPos.x, activeRun.playerPos.y + 1],
+        [activeRun.playerPos.x, activeRun.playerPos.y - 1],
+      ].some(([nx, ny]) => isTileCleared(activeRun.grid[ny]?.[nx]));
     const clearedInTile = currentTile
       ? currentTile.challenges.filter((c) => c.cleared).length
       : 0;
@@ -768,7 +833,8 @@ export const DungeonView: React.FC<Props> = ({
                       1;
                     const tileClearedCount = tile.challenges.filter((c) => c.cleared).length;
                     const tileAllCleared = tileClearedCount === tile.challenges.length;
-                    const movable = isAdjacent && canLeave && activeRun.status === 'exploring';
+                    const movable = canMoveToTile(activeRun, x, y);
+                    const isBacktrackOnly = movable && !canLeave && isTileCleared(tile);
 
                     if (!tile.revealed) {
                       return (
@@ -787,7 +853,7 @@ export const DungeonView: React.FC<Props> = ({
                         type="button"
                         disabled={!movable}
                         onClick={() => handleMoveToTile(x, y)}
-                        aria-label={`${tile.name} (${tileClearedCount}/${tile.challenges.length} cleared)`}
+                        aria-label={`${tile.name} (${tileClearedCount}/${tile.challenges.length} cleared)${isBacktrackOnly ? ' — Return to cleared tile' : ''}`}
                         style={{
                           backgroundColor: isPlayer
                             ? '#0D2847'
@@ -800,11 +866,13 @@ export const DungeonView: React.FC<Props> = ({
                         className={`aspect-square rounded-lg border p-1 flex flex-col items-center justify-center gap-0.5 relative transition-all ${
                           isPlayer
                             ? 'border-sky-300 ring-2 ring-sky-400/60 shadow-[0_0_16px_rgba(56,189,248,0.35)]'
-                            : movable
-                              ? 'border-emerald-400/70 hover:border-emerald-300 hover:scale-[1.03] cursor-pointer'
-                              : isAdjacent
-                                ? 'border-slate-700/80 opacity-80 cursor-not-allowed'
-                                : 'border-slate-800 cursor-default'
+                            : isBacktrackOnly
+                              ? 'border-sky-400/80 hover:border-sky-300 hover:scale-[1.03] cursor-pointer'
+                              : movable
+                                ? 'border-emerald-400/70 hover:border-emerald-300 hover:scale-[1.03] cursor-pointer'
+                                : isAdjacent
+                                  ? 'border-slate-700/80 opacity-80 cursor-not-allowed'
+                                  : 'border-slate-800 cursor-default'
                         }`}
                       >
                         {isPlayer ? (
@@ -902,7 +970,7 @@ export const DungeonView: React.FC<Props> = ({
                         <div className="flex flex-col gap-2">
                           <button
                             type="button"
-                            disabled={runSaveState === 'saving' || enteringGate}
+                            disabled={runSaveState !== 'saved' || enteringGate}
                             onClick={() => void startGateRun(activeRun.depth + 1, 'enter')}
                             className="w-full min-h-[44px] rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-45 text-slate-950 font-semibold text-sm"
                           >
@@ -1014,17 +1082,26 @@ export const DungeonView: React.FC<Props> = ({
             <div className="flex items-center justify-between gap-2 text-xs">
               <span
                 className={`inline-flex items-center gap-1.5 font-medium ${
-                  canLeave ? 'text-emerald-300' : 'text-amber-300'
+                  canLeave
+                    ? 'text-emerald-300'
+                    : hasClearedAdjacent
+                      ? 'text-sky-300'
+                      : 'text-amber-300'
                 }`}
               >
                 {canLeave ? (
                   <>
-                    <Unlock className="w-3.5 h-3.5" />
+                    <Unlock className="w-3.5 h-3.5 shrink-0" />
                     Exit Unlocked — tap any highlighted adjacent tile
+                  </>
+                ) : hasClearedAdjacent ? (
+                  <>
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    Clear 1 challenge to advance — or tap a cleared tile to return
                   </>
                 ) : (
                   <>
-                    <Lock className="w-3.5 h-3.5" />
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
                     Clear at least 1 challenge to leave this tile
                   </>
                 )}
@@ -1244,10 +1321,18 @@ export const DungeonView: React.FC<Props> = ({
                   </div>
                   <span
                     className={`text-xs font-mono font-semibold ${
-                      canLeave ? 'text-emerald-300' : 'text-amber-300'
+                      canLeave
+                        ? 'text-emerald-300'
+                        : hasClearedAdjacent
+                          ? 'text-sky-300'
+                          : 'text-amber-300'
                     }`}
                   >
-                    {canLeave ? 'Tile Exit Unlocked' : 'Clear 1 to Unlock Exit'}
+                    {canLeave
+                      ? 'Tile Exit Unlocked'
+                      : hasClearedAdjacent
+                        ? 'Clear 1 to Advance · Backtrack Open'
+                        : 'Clear 1 to Unlock Exit'}
                   </span>
                 </div>
 

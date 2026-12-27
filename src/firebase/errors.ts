@@ -54,3 +54,22 @@ export function handleFirestoreError(
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
+
+/**
+ * Extracts a concise, user-friendly message from thrown Firestore/JSON errors
+ * without leaking raw JSON diagnostic payloads into UI banners.
+ */
+export function formatFirestoreUserError(error: unknown, fallback: string): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw) as { error?: unknown };
+    if (typeof parsed?.error === 'string' && parsed.error.trim().length > 0) {
+      return parsed.error.trim();
+    }
+  } catch {
+    // Not a JSON-wrapped error string
+  }
+  return raw;
+}
+
