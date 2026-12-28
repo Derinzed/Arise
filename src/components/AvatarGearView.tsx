@@ -2,6 +2,19 @@ import React, { useMemo, useState } from 'react';
 import { Award, Bell, BellRing, Check, Lock, ShieldAlert, Sparkles } from 'lucide-react';
 import { ACHIEVEMENTS_CATALOG } from '../data/config/achievements';
 import { type AbilityStat, STAT_LABELS } from '../data/config/abilities';
+import {
+  AVATAR_AURA_STYLES,
+  AVATAR_EYE_STYLES,
+  AVATAR_FACE_MARKS,
+  AVATAR_GLOW_COLORS,
+  AVATAR_HAIR_COLORS,
+  AVATAR_HAIR_STYLES,
+  AVATAR_HEADWEAR,
+  AVATAR_SKIN_TONES,
+  getUnlockedAvatarCustomizationStats,
+  isAvatarOptionUnlocked,
+  sanitizeAvatarConfigForLevel,
+} from '../data/config/avatarCustomization';
 import { GEAR_CATALOG } from '../data/config/gear';
 import {
   DAY_OF_WEEK_LABELS,
@@ -51,8 +64,6 @@ interface Props {
   onSaveProfileSettings: (payload: ProfileSettingsUpdatePayload) => Promise<void>;
 }
 
-const HAIR_COLORS = ['#0F172A', '#1E293B', '#3B2F2F', '#7C2D12', '#CBD5E1', '#38BDF8'];
-const GLOW_COLORS = ['#38BDF8', '#22D3EE', '#60A5FA', '#818CF8', '#A855F7', '#F43F5E'];
 const STAT_ORDER: AbilityStat[] = ['str', 'agi', 'vit', 'end'];
 
 export const AvatarGearView: React.FC<Props> = ({
@@ -222,12 +233,19 @@ export const AvatarGearView: React.FC<Props> = ({
   const handleSave = async () => {
     setSaveError('');
     try {
-      await onSaveAvatar(draft);
+      const safeAvatar = sanitizeAvatarConfigForLevel(draft, profile.level);
+      setDraft(safeAvatar);
+      await onSaveAvatar(safeAvatar);
       setSavedBanner(true);
     } catch {
       setSaveError('Unable to save avatar right now. Please try again.');
     }
   };
+
+  const lookStats = useMemo(
+    () => getUnlockedAvatarCustomizationStats(profile.level),
+    [profile.level]
+  );
 
   const filteredGear =
     slotFilter === 'all' ? GEAR_CATALOG : GEAR_CATALOG.filter((g) => g.slot === slotFilter);
@@ -439,116 +457,367 @@ export const AvatarGearView: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Avatar Appearance */}
+        {/* Avatar Appearance — Extensive Level-Unlocked Anime Customizer */}
         {activeTab === 'appearance' && (
-          <div className="space-y-5">
-            <div>
-              <span className="block text-xs font-semibold text-slate-300 mb-2">Build</span>
-              <div className="grid grid-cols-3 gap-2.5">
-                {(['lean', 'athletic', 'broad'] as const).map((bodyType) => (
-                  <button
-                    key={bodyType}
-                    type="button"
-                    onClick={() => {
-                      setSavedBanner(false);
-                      setDraft((prev) => ({ ...prev, bodyType }));
-                    }}
-                    className={`min-h-[42px] rounded-lg border text-xs font-medium capitalize transition-colors ${
-                      draft.bodyType === bodyType
-                        ? 'border-sky-400 bg-sky-500/15 text-sky-200'
-                        : 'border-slate-800 bg-slate-950/75 text-slate-400'
-                    }`}
-                  >
-                    {bodyType}
-                  </button>
-                ))}
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3 text-xs">
+              <span className="font-semibold text-slate-200">
+                Hunter Appearance · Level {profile.level}
+              </span>
+              <span className="font-mono text-sky-300 tabular-nums">
+                {lookStats.unlocked}/{lookStats.total} Look Elements Unlocked
+                {lookStats.nextUnlockLevel !== null
+                  ? ` · Next unlock Lv.${lookStats.nextUnlockLevel}`
+                  : ' · All Unlocked'}
+              </span>
+            </div>
+
+            {/* Build & Skin Tone */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+              <div>
+                <span className="block text-xs font-semibold text-slate-300 mb-2">Build</span>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['lean', 'athletic', 'broad'] as const).map((bodyType) => (
+                    <button
+                      key={bodyType}
+                      type="button"
+                      onClick={() => {
+                        setSavedBanner(false);
+                        setDraft((prev) => ({ ...prev, bodyType }));
+                      }}
+                      className={`min-h-[42px] rounded-lg border text-xs font-medium capitalize transition-colors ${
+                        draft.bodyType === bodyType
+                          ? 'border-sky-400 bg-sky-500/15 text-sky-200'
+                          : 'border-slate-800 bg-slate-950/75 text-slate-400 hover:border-slate-700'
+                      }`}
+                    >
+                      {bodyType}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold text-slate-300 mb-2">Skin Tone</span>
+                <div className="flex flex-wrap gap-2">
+                  {AVATAR_SKIN_TONES.map((tone) => {
+                    const selected = (draft.skinTone ?? '#F2CFAF') === tone.hex;
+                    return (
+                      <button
+                        key={tone.hex}
+                        type="button"
+                        title={tone.label}
+                        aria-label={`Select skin tone ${tone.label}`}
+                        onClick={() => {
+                          setSavedBanner(false);
+                          setDraft((prev) => ({ ...prev, skinTone: tone.hex }));
+                        }}
+                        className={`w-10 h-10 rounded-full border-2 transition-transform ${
+                          selected ? 'border-white scale-110 ring-2 ring-sky-400/60' : 'border-slate-700 hover:border-slate-500'
+                        }`}
+                        style={{ backgroundColor: tone.hex }}
+                      />
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
+            {/* Hair Styles (8 anime styles, unlocking as you level) */}
             <div>
               <span className="block text-xs font-semibold text-slate-300 mb-2">Hair Style</span>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {(['sharp', 'swept', 'short', 'long'] as const).map((hairStyle) => (
-                  <button
-                    key={hairStyle}
-                    type="button"
-                    onClick={() => {
-                      setSavedBanner(false);
-                      setDraft((prev) => ({ ...prev, hairStyle }));
-                    }}
-                    className={`min-h-[42px] rounded-lg border text-xs font-medium capitalize transition-colors ${
-                      draft.hairStyle === hairStyle
-                        ? 'border-sky-400 bg-sky-500/15 text-sky-200'
-                        : 'border-slate-800 bg-slate-950/75 text-slate-400'
-                    }`}
-                  >
-                    {hairStyle}
-                  </button>
-                ))}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {AVATAR_HAIR_STYLES.map((opt) => {
+                  const unlocked = isAvatarOptionUnlocked(profile.level, opt.unlockLevel);
+                  const active = draft.hairStyle === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={!unlocked}
+                      title={unlocked ? opt.description : `Unlocks at Level ${opt.unlockLevel}`}
+                      onClick={() => {
+                        if (!unlocked) return;
+                        setSavedBanner(false);
+                        setDraft((prev) => ({ ...prev, hairStyle: opt.id }));
+                      }}
+                      className={`min-h-[46px] px-2.5 py-2 rounded-lg border text-left transition-colors flex flex-col justify-between ${
+                        !unlocked
+                          ? 'border-slate-800/80 bg-slate-950/40 text-slate-500 opacity-65 cursor-not-allowed'
+                          : active
+                            ? 'border-sky-400 bg-sky-500/15 text-sky-100'
+                            : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <span className="flex items-center justify-between gap-1 text-xs font-semibold">
+                        <span className="truncate">{opt.label}</span>
+                        {!unlocked && <Lock className="w-3 h-3 shrink-0 text-slate-500" />}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400 mt-0.5">
+                        {unlocked ? (opt.unlockLevel > 1 ? `Lv.${opt.unlockLevel}` : 'Starter') : `Unlocks Lv.${opt.unlockLevel}`}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+            {/* Eye Style & Face Marks */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div>
+                <span className="block text-xs font-semibold text-slate-300 mb-2">Eye Expression</span>
+                <div className="grid grid-cols-2 gap-2">
+                  {AVATAR_EYE_STYLES.map((opt) => {
+                    const unlocked = isAvatarOptionUnlocked(profile.level, opt.unlockLevel);
+                    const active = (draft.eyeStyle ?? 'sharp') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={!unlocked}
+                        title={unlocked ? opt.description : `Unlocks at Level ${opt.unlockLevel}`}
+                        onClick={() => {
+                          if (!unlocked) return;
+                          setSavedBanner(false);
+                          setDraft((prev) => ({ ...prev, eyeStyle: opt.id }));
+                        }}
+                        className={`min-h-[44px] px-2.5 py-2 rounded-lg border text-left transition-colors flex flex-col justify-between ${
+                          !unlocked
+                            ? 'border-slate-800/80 bg-slate-950/40 text-slate-500 opacity-65 cursor-not-allowed'
+                            : active
+                              ? 'border-sky-400 bg-sky-500/15 text-sky-100'
+                              : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <span className="flex items-center justify-between gap-1 text-xs font-semibold">
+                          <span className="truncate">{opt.label}</span>
+                          {!unlocked && <Lock className="w-3 h-3 shrink-0 text-slate-500" />}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {unlocked ? (opt.unlockLevel > 1 ? `Lv.${opt.unlockLevel}` : 'Starter') : `Lv.${opt.unlockLevel}`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold text-slate-300 mb-2">Scars & Face Marks</span>
+                <div className="grid grid-cols-2 gap-2">
+                  {AVATAR_FACE_MARKS.map((opt) => {
+                    const unlocked = isAvatarOptionUnlocked(profile.level, opt.unlockLevel);
+                    const active = (draft.faceMark ?? 'none') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={!unlocked}
+                        title={unlocked ? opt.description : `Unlocks at Level ${opt.unlockLevel}`}
+                        onClick={() => {
+                          if (!unlocked) return;
+                          setSavedBanner(false);
+                          setDraft((prev) => ({ ...prev, faceMark: opt.id }));
+                        }}
+                        className={`min-h-[44px] px-2.5 py-2 rounded-lg border text-left transition-colors flex flex-col justify-between ${
+                          !unlocked
+                            ? 'border-slate-800/80 bg-slate-950/40 text-slate-500 opacity-65 cursor-not-allowed'
+                            : active
+                              ? 'border-sky-400 bg-sky-500/15 text-sky-100'
+                              : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <span className="flex items-center justify-between gap-1 text-xs font-semibold">
+                          <span className="truncate">{opt.label}</span>
+                          {!unlocked && <Lock className="w-3 h-3 shrink-0 text-slate-500" />}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {unlocked ? (opt.unlockLevel > 1 ? `Lv.${opt.unlockLevel}` : 'Starter') : `Lv.${opt.unlockLevel}`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Headwear & Aura Styles */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div>
+                <span className="block text-xs font-semibold text-slate-300 mb-2">Headwear & Face Gear</span>
+                <div className="grid grid-cols-2 gap-2">
+                  {AVATAR_HEADWEAR.map((opt) => {
+                    const unlocked = isAvatarOptionUnlocked(profile.level, opt.unlockLevel);
+                    const active = (draft.headwear ?? 'none') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={!unlocked}
+                        title={unlocked ? opt.description : `Unlocks at Level ${opt.unlockLevel}`}
+                        onClick={() => {
+                          if (!unlocked) return;
+                          setSavedBanner(false);
+                          setDraft((prev) => ({ ...prev, headwear: opt.id }));
+                        }}
+                        className={`min-h-[44px] px-2.5 py-2 rounded-lg border text-left transition-colors flex flex-col justify-between ${
+                          !unlocked
+                            ? 'border-slate-800/80 bg-slate-950/40 text-slate-500 opacity-65 cursor-not-allowed'
+                            : active
+                              ? 'border-sky-400 bg-sky-500/15 text-sky-100'
+                              : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <span className="flex items-center justify-between gap-1 text-xs font-semibold">
+                          <span className="truncate">{opt.label}</span>
+                          {!unlocked && <Lock className="w-3 h-3 shrink-0 text-slate-500" />}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {unlocked ? (opt.unlockLevel > 1 ? `Lv.${opt.unlockLevel}` : 'Starter') : `Lv.${opt.unlockLevel}`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold text-slate-300 mb-2">Awakened Aura Style</span>
+                <div className="grid grid-cols-2 gap-2">
+                  {AVATAR_AURA_STYLES.map((opt) => {
+                    const unlocked = isAvatarOptionUnlocked(profile.level, opt.unlockLevel);
+                    const active = (draft.auraStyle ?? 'ring') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={!unlocked}
+                        title={unlocked ? opt.description : `Unlocks at Level ${opt.unlockLevel}`}
+                        onClick={() => {
+                          if (!unlocked) return;
+                          setSavedBanner(false);
+                          setDraft((prev) => ({ ...prev, auraStyle: opt.id }));
+                        }}
+                        className={`min-h-[44px] px-2.5 py-2 rounded-lg border text-left transition-colors flex flex-col justify-between ${
+                          !unlocked
+                            ? 'border-slate-800/80 bg-slate-950/40 text-slate-500 opacity-65 cursor-not-allowed'
+                            : active
+                              ? 'border-sky-400 bg-sky-500/15 text-sky-100'
+                              : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <span className="flex items-center justify-between gap-1 text-xs font-semibold">
+                          <span className="truncate">{opt.label}</span>
+                          {!unlocked && <Lock className="w-3 h-3 shrink-0 text-slate-500" />}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {unlocked ? (opt.unlockLevel > 1 ? `Lv.${opt.unlockLevel}` : 'Starter') : `Lv.${opt.unlockLevel}`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Hair Color, Eye Glow & Aura Color Palettes (with level-unlocked rare colors) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 pt-2 border-t border-slate-800/80">
               <div>
                 <span className="block text-xs font-semibold text-slate-300 mb-2">Hair Color</span>
                 <div className="flex flex-wrap gap-2">
-                  {HAIR_COLORS.map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      aria-label={`Select hair color ${hex}`}
-                      onClick={() => {
-                        setSavedBanner(false);
-                        setDraft((prev) => ({ ...prev, hairColor: hex }));
-                      }}
-                      className={`w-9 h-9 rounded-full border-2 transition-transform ${
-                        draft.hairColor === hex ? 'border-white scale-110' : 'border-slate-700'
-                      }`}
-                      style={{ backgroundColor: hex }}
-                    />
-                  ))}
+                  {AVATAR_HAIR_COLORS.map((c) => {
+                    const unlocked = isAvatarOptionUnlocked(profile.level, c.unlockLevel);
+                    return (
+                      <button
+                        key={c.hex}
+                        type="button"
+                        disabled={!unlocked}
+                        title={unlocked ? c.label : `${c.label} — Unlocks at Level ${c.unlockLevel}`}
+                        aria-label={`Select hair color ${c.label}`}
+                        onClick={() => {
+                          if (!unlocked) return;
+                          setSavedBanner(false);
+                          setDraft((prev) => ({ ...prev, hairColor: c.hex }));
+                        }}
+                        className={`relative w-10 h-10 rounded-full border-2 transition-transform flex items-center justify-center ${
+                          !unlocked
+                            ? 'border-slate-800 opacity-45 cursor-not-allowed'
+                            : draft.hairColor === c.hex
+                              ? 'border-white scale-110 ring-2 ring-sky-400/60'
+                              : 'border-slate-700 hover:border-slate-500'
+                        }`}
+                        style={{ backgroundColor: c.hex }}
+                      >
+                        {!unlocked && <Lock className="w-3.5 h-3.5 text-white drop-shadow" />}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
               <div>
                 <span className="block text-xs font-semibold text-slate-300 mb-2">Eye Glow</span>
                 <div className="flex flex-wrap gap-2">
-                  {GLOW_COLORS.map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      aria-label={`Select eye glow ${hex}`}
-                      onClick={() => {
-                        setSavedBanner(false);
-                        setDraft((prev) => ({ ...prev, eyeGlow: hex }));
-                      }}
-                      className={`w-9 h-9 rounded-full border-2 transition-transform ${
-                        draft.eyeGlow === hex ? 'border-white scale-110' : 'border-slate-700'
-                      }`}
-                      style={{ backgroundColor: hex }}
-                    />
-                  ))}
+                  {AVATAR_GLOW_COLORS.map((c) => {
+                    const unlocked = isAvatarOptionUnlocked(profile.level, c.unlockLevel);
+                    return (
+                      <button
+                        key={c.hex}
+                        type="button"
+                        disabled={!unlocked}
+                        title={unlocked ? c.label : `${c.label} — Unlocks at Level ${c.unlockLevel}`}
+                        aria-label={`Select eye glow ${c.label}`}
+                        onClick={() => {
+                          if (!unlocked) return;
+                          setSavedBanner(false);
+                          setDraft((prev) => ({ ...prev, eyeGlow: c.hex }));
+                        }}
+                        className={`relative w-10 h-10 rounded-full border-2 transition-transform flex items-center justify-center ${
+                          !unlocked
+                            ? 'border-slate-800 opacity-45 cursor-not-allowed'
+                            : draft.eyeGlow === c.hex
+                              ? 'border-white scale-110 ring-2 ring-sky-400/60'
+                              : 'border-slate-700 hover:border-slate-500'
+                        }`}
+                        style={{ backgroundColor: c.hex }}
+                      >
+                        {!unlocked && <Lock className="w-3.5 h-3.5 text-slate-950 drop-shadow" />}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
               <div>
                 <span className="block text-xs font-semibold text-slate-300 mb-2">Aura Color</span>
                 <div className="flex flex-wrap gap-2">
-                  {GLOW_COLORS.map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      aria-label={`Select aura color ${hex}`}
-                      onClick={() => {
-                        setSavedBanner(false);
-                        setDraft((prev) => ({ ...prev, auraColor: hex }));
-                      }}
-                      className={`w-9 h-9 rounded-full border-2 transition-transform ${
-                        draft.auraColor === hex ? 'border-white scale-110' : 'border-slate-700'
-                      }`}
-                      style={{ backgroundColor: hex }}
-                    />
-                  ))}
+                  {AVATAR_GLOW_COLORS.map((c) => {
+                    const unlocked = isAvatarOptionUnlocked(profile.level, c.unlockLevel);
+                    return (
+                      <button
+                        key={c.hex}
+                        type="button"
+                        disabled={!unlocked}
+                        title={unlocked ? c.label : `${c.label} — Unlocks at Level ${c.unlockLevel}`}
+                        aria-label={`Select aura color ${c.label}`}
+                        onClick={() => {
+                          if (!unlocked) return;
+                          setSavedBanner(false);
+                          setDraft((prev) => ({ ...prev, auraColor: c.hex }));
+                        }}
+                        className={`relative w-10 h-10 rounded-full border-2 transition-transform flex items-center justify-center ${
+                          !unlocked
+                            ? 'border-slate-800 opacity-45 cursor-not-allowed'
+                            : draft.auraColor === c.hex
+                              ? 'border-white scale-110 ring-2 ring-sky-400/60'
+                              : 'border-slate-700 hover:border-slate-500'
+                        }`}
+                        style={{ backgroundColor: c.hex }}
+                      >
+                        {!unlocked && <Lock className="w-3.5 h-3.5 text-slate-950 drop-shadow" />}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>

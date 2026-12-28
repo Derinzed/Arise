@@ -286,3 +286,185 @@ export function getGateThemeForDepth(depth: number): GateTheme {
   }
   return matched;
 }
+
+interface FantasyBossNamePool {
+  names: string[];
+  epithets: string[];
+}
+
+export const FANTASY_BOSS_NAME_POOLS: Record<DungeonThemeId, FantasyBossNamePool> = {
+  subway: {
+    names: [
+      'Kasaka',
+      'Vaelor',
+      'Ophidion',
+      'Slytharis',
+      'Kraxen',
+      'Nyxor',
+      'Malakor',
+      'Viperis',
+      'Zephira',
+      'Drakcoil',
+    ],
+    epithets: [
+      'the Azure Fang',
+      'the Blue Venom',
+      'the Cobalt Wyrm',
+      'the Hollow Serpent',
+      'the Rift-Born Coil',
+      'the Toxic Sovereign',
+      'of the Sunken Rail',
+      'the Abyssal Maw',
+    ],
+  },
+  spider: {
+    names: [
+      'Arachne',
+      'Velkrix',
+      'Mireth',
+      'Klythra',
+      'Chitinor',
+      'Nethera',
+      'Vexara',
+      'Skittera',
+      'Sylphira',
+      'Orachnis',
+    ],
+    epithets: [
+      'the Brood Matriarch',
+      'the Silk Weaver',
+      'the Chitin Empress',
+      'of the Obsidian Web',
+      'the Eight-Eyed Queen',
+      'the Gloom Spinner',
+      'the Venom Weaver',
+      'the Cavern Sovereign',
+    ],
+  },
+  frost: {
+    names: [
+      'Baruka',
+      'Aelindra',
+      'Glacius',
+      'Faelor',
+      'Sylvaris',
+      'Kryos',
+      'Vespera',
+      'Thalor',
+      'Borealis',
+      'Rimefang',
+    ],
+    epithets: [
+      'the Frostbound Lord',
+      'the Winter Sovereign',
+      'of the Glacial Spire',
+      'the Hoarfrost Blade',
+      'the Frozen Crown',
+      'the Blizzard Wraith',
+      'the Pale Monarch',
+      'the Ice-Born Regent',
+    ],
+  },
+  citadel: {
+    names: [
+      'Igris',
+      'Valerius',
+      'Seraphina',
+      'Draven',
+      'Mordekai',
+      'Aurelius',
+      'Caelum',
+      'Valkor',
+      'Kaelen',
+      'Cassian',
+    ],
+    epithets: [
+      'the Blood-Red Commander',
+      'the Crimson Warden',
+      'of the Iron Oath',
+      'the Scarlet Sentinel',
+      'the Ashen Paladin',
+      'the Throne Guardian',
+      'the Dread Templar',
+      'the Sanguine Blade',
+    ],
+  },
+  fortress: {
+    names: [
+      'Kargalgan',
+      'Grommash',
+      'Balgor',
+      'Ragnok',
+      'Vorgath',
+      'Kragmor',
+      'Urzak',
+      'Drogath',
+      'Skargrim',
+      'Tuskarr',
+    ],
+    epithets: [
+      'the Fang Sovereign',
+      'the Cinder Warlord',
+      'of the Molten Forge',
+      'the Iron-Tusk Tyrant',
+      'the Blood Shaman',
+      'the Caldera Chief',
+      'the Ashbreaker',
+      'the Flame Reaver',
+    ],
+  },
+  abyss: {
+    names: [
+      'Beru',
+      'Azathor',
+      'Xylarion',
+      'Nyxarion',
+      'Vorith',
+      'Malvorith',
+      'Zephyroth',
+      'Umbrion',
+      'Kaelith',
+      'Onyxia',
+    ],
+    epithets: [
+      'the Abyssal King',
+      'the Void Sovereign',
+      'of the Starless Rift',
+      'the Eclipse Monarch',
+      'the Rift Devourer',
+      'the Shadow Regent',
+      'the Astral Scourge',
+      'the Outer Apex',
+    ],
+  },
+};
+
+function nextBossHash(state: number): number {
+  let t = (state + 0x6d2b79f5) >>> 0;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return (t ^ (t >>> 14)) >>> 0;
+}
+
+/**
+ * Generates a deterministic per-user fantasy-themed Gate Boss name from the Gate's theme,
+ * saved seed, and depth without touching the dungeon map layout PRNG.
+ */
+export function generateFantasyBossName(
+  themeId: DungeonThemeId,
+  seed: number,
+  depth: number
+): string {
+  const pool = FANTASY_BOSS_NAME_POOLS[themeId] ?? FANTASY_BOSS_NAME_POOLS.subway;
+  const baseState = ((Math.floor(seed) ^ 0x27d4eb2d) + Math.imul(Math.max(1, Math.floor(depth)), 0x9e3779b1)) >>> 0;
+  const h1 = nextBossHash(baseState);
+  const h2 = nextBossHash(h1 ^ 0x85ebca6b);
+
+  const properName = pool.names[h1 % pool.names.length];
+  const epithet = pool.epithets[h2 % pool.epithets.length];
+  const combined = epithet.startsWith('of ')
+    ? `${properName} ${epithet}`
+    : `${properName}, ${epithet}`;
+  return combined.slice(0, 76);
+}
+

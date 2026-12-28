@@ -88,9 +88,23 @@ export interface HunterStats {
   end: number;
 }
 
+export type AvatarHairStyle =
+  | 'sharp'
+  | 'swept'
+  | 'short'
+  | 'long'
+  | 'wolfcut'
+  | 'ponytail'
+  | 'spiky'
+  | 'monarch';
+export type AvatarEyeStyle = 'sharp' | 'calm' | 'fierce' | 'monarch';
+export type AvatarFaceMark = 'none' | 'cheek_scar' | 'eye_scar' | 'mana_runes' | 'shadow_veins';
+export type AvatarHeadwear = 'none' | 'headband' | 'half_mask' | 'mana_visor' | 'monarch_crown';
+export type AvatarAuraStyle = 'ring' | 'wisps' | 'flames' | 'lightning' | 'monarch_eclipse';
+
 export interface AvatarConfig {
   bodyType: 'lean' | 'athletic' | 'broad';
-  hairStyle: 'sharp' | 'swept' | 'short' | 'long';
+  hairStyle: AvatarHairStyle;
   hairColor: string;
   eyeGlow: string;
   auraColor: string;
@@ -98,6 +112,11 @@ export interface AvatarConfig {
   weaponId: string;
   cloakId: string;
   title: string;
+  skinTone?: string;
+  eyeStyle?: AvatarEyeStyle;
+  faceMark?: AvatarFaceMark;
+  headwear?: AvatarHeadwear;
+  auraStyle?: AvatarAuraStyle;
 }
 
 export type GearSlot = 'armor' | 'weapon' | 'cloak' | 'title';

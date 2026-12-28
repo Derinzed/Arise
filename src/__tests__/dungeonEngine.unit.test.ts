@@ -846,4 +846,40 @@ describe('Solo Leveling Stat-Driven Roguelike Gate Dungeon Engine', () => {
       true
     );
   });
+
+  it('generates deterministic per-seed random fantasy-themed Boss names that persist in SavedDungeonGate while keeping boss stats uniform', () => {
+    const profile = createInitialHunterProfile('hunter_boss', 'boss_hunter');
+    const runA = generateDungeonRun(profile, 1, { seed: 10101, todayDateKey: '2026-12-27' });
+    const runASameSeed = generateDungeonRun(profile, 1, { seed: 10101, todayDateKey: '2026-12-27' });
+    const runB = generateDungeonRun(profile, 1, { seed: 987654, todayDateKey: '2026-12-27' });
+    const frostRun = generateDungeonRun(profile, 8, { seed: 10101, todayDateKey: '2026-12-27' });
+
+    const getBoss = (r: ReturnType<typeof generateDungeonRun>) =>
+      r.grid
+        .flat()
+        .filter((t): t is NonNullable<typeof t> => t !== null)
+        .flatMap((t) => t.challenges)
+        .find((c) => c.monster?.isBoss)!.monster!;
+
+    const bossA = getBoss(runA);
+    const bossASame = getBoss(runASameSeed);
+    const bossB = getBoss(runB);
+    const frostBoss = getBoss(frostRun);
+
+    // Deterministic per seed + depth
+    expect(bossA.name).toBe(bossASame.name);
+    // Varies across seeds & themes
+    expect(bossA.name).not.toBe(bossB.name);
+    expect(frostBoss.name).not.toBe(bossA.name);
+    // SavedDungeonGate preserves the exact generated fantasy boss name
+    const savedA = createSavedGateRecord(profile.uid, runA, true);
+    expect(savedA.bossName).toBe(bossA.name);
+    expect(savedA.bossName.length).toBeLessThanOrEqual(80);
+    // Uniform combat stats across seeds at same depth
+    expect({ hp: bossA.maxHp, atk: bossA.attack, def: bossA.defense }).toEqual({
+      hp: bossB.maxHp,
+      atk: bossB.attack,
+      def: bossB.defense,
+    });
+  });
 });

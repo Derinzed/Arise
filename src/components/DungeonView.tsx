@@ -82,6 +82,7 @@ import type {
   SavedGateActiveRun,
 } from '../types/arise';
 import { DungeonMapBoard } from './DungeonMapBoard';
+import { getEnemyVisual } from './dungeonEnemyArt';
 import {
   getBiomeVisual,
   getDungeonThemeVisual,
@@ -1381,9 +1382,13 @@ export const DungeonView: React.FC<Props> = ({
                 src={currentBiomeVisual?.imageUrl ?? themeVisual.imageUrl}
                 alt={currentTile ? `${currentTile.name} (${currentBiomeVisual?.label ?? activeRun.realmName})` : activeRun.realmName}
                 referrerPolicy="no-referrer"
-                className="h-44 w-full object-cover opacity-70 transition-all duration-300 sm:h-52"
+                className={`w-full object-cover transition-all duration-300 ${
+                  activeCombat && activeCombat.monster
+                    ? 'h-60 opacity-45 sm:h-64'
+                    : 'h-44 opacity-70 sm:h-52'
+                }`}
               />
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/55 to-slate-950/25" />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/60 to-slate-950/30" />
 
               {/* Top Chamber Header Overlay */}
               <div className="absolute inset-x-0 top-0 flex items-center justify-between gap-2 px-4 py-3">
@@ -1438,79 +1443,131 @@ export const DungeonView: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Bottom Scene Content: Either Active Enemy Boss/Monster Frame OR Current Room Summary */}
-              {activeCombat && activeCombat.monster ? (
-                <div className="absolute inset-x-0 bottom-0 p-3.5 sm:p-4">
-                  <div className="rounded-xl border border-rose-500/45 bg-slate-950/85 p-3 backdrop-blur-md">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5">
+              {/* Bottom Scene Content: Either Active Enemy Boss/Monster Portrait Frame OR Current Room Summary */}
+              {activeCombat && activeCombat.monster ? (() => {
+                const enemyVisual = getEnemyVisual(activeCombat.monster, activeRun.themeId);
+                const monsterHpPct = Math.max(
+                  0,
+                  Math.min(
+                    100,
+                    Math.round(
+                      (activeCombat.monster.hp / Math.max(1, activeCombat.monster.maxHp)) * 100
+                    )
+                  )
+                );
+
+                return (
+                  <div className="absolute inset-x-0 bottom-0 p-3 sm:p-4">
+                    <div
+                      className={`rounded-2xl border bg-slate-950/90 p-3 backdrop-blur-md transition-all ${
+                        activeCombat.monster.charging
+                          ? 'border-rose-400 shadow-[0_0_26px_rgba(244,63,94,0.4)]'
+                          : activeCombat.monster.isBoss
+                            ? 'border-amber-400/55 shadow-[0_0_24px_rgba(251,191,36,0.18)]'
+                            : 'border-rose-500/45'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3.5">
+                        {/* Framed Anime Enemy / Boss Portrait */}
                         <div
-                          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border-2 text-lg font-black ${
-                            activeCombat.monster.isBoss
-                              ? 'border-amber-400 bg-rose-950/90 text-amber-300 shadow-[0_0_18px_rgba(244,63,94,0.5)]'
-                              : 'border-rose-400/70 bg-rose-950/80 text-rose-200'
+                          className={`relative h-24 w-24 shrink-0 overflow-hidden rounded-xl border-2 sm:h-28 sm:w-28 ${
+                            activeCombat.monster.charging
+                              ? 'border-rose-400 ring-2 ring-rose-500/50'
+                              : activeCombat.monster.isBoss
+                                ? 'border-amber-400 shadow-[0_0_18px_rgba(251,191,36,0.35)]'
+                                : 'border-rose-400/75'
                           }`}
+                          style={{ backgroundImage: enemyVisual.gradientFallback }}
                         >
-                          {activeCombat.monster.isBoss ? (
-                            <Crown className="h-5 w-5" />
-                          ) : (
-                            <Skull className="h-5 w-5" />
-                          )}
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-black text-white sm:text-base">
-                              {activeCombat.monster.name}
+                          <img
+                            src={enemyVisual.imageUrl}
+                            alt={activeCombat.monster.name}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                          />
+                          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent" />
+                          <div className="absolute bottom-1 left-1 right-1 flex items-center justify-between">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider backdrop-blur-sm ${
+                                activeCombat.monster.isBoss
+                                  ? 'bg-amber-500/90 text-slate-950'
+                                  : 'bg-slate-950/85 text-rose-200'
+                              }`}
+                            >
+                              {activeCombat.monster.isBoss ? (
+                                <>
+                                  <Crown className="h-2.5 w-2.5" />
+                                  Boss
+                                </>
+                              ) : (
+                                <>
+                                  <Skull className="h-2.5 w-2.5" />
+                                  Foe
+                                </>
+                              )}
                             </span>
+                          </div>
+                        </div>
+
+                        {/* Enemy Name, Stats & HP Bar */}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p
+                                className="text-[10px] font-bold uppercase tracking-wider"
+                                style={{
+                                  color: activeCombat.monster.isBoss
+                                    ? '#FBBF24'
+                                    : enemyVisual.accentHex,
+                                }}
+                              >
+                                {activeCombat.monster.isBoss
+                                  ? `Gate ${activeRun.depth} Sovereign · ${enemyVisual.archetypeLabel}`
+                                  : enemyVisual.archetypeLabel}
+                              </p>
+                              <h3 className="truncate text-sm font-black text-white sm:text-base">
+                                {activeCombat.monster.name}
+                              </h3>
+                            </div>
+
                             {activeCombat.monster.charging && (
-                              <span className="inline-flex animate-pulse items-center gap-1 rounded bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-black text-rose-200">
+                              <span className="inline-flex animate-pulse items-center gap-1 rounded-md border border-rose-400/50 bg-rose-500/25 px-2 py-0.5 text-[10px] font-black text-rose-200">
                                 <AlertTriangle className="h-3 w-3" />
-                                1.65x
+                                CHARGING 1.65x
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 flex items-center gap-3 text-xs font-bold tabular-nums text-slate-300">
+
+                          <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs font-bold tabular-nums text-slate-300">
                             <span className="inline-flex items-center gap-1 text-rose-300" title="Enemy Attack">
-                              <Sword className="h-3 w-3" />
+                              <Sword className="h-3.5 w-3.5" />
                               {activeCombat.monster.attack}
                             </span>
                             <span className="inline-flex items-center gap-1 text-emerald-300" title="Enemy Defense">
-                              <Shield className="h-3 w-3" />
+                              <Shield className="h-3.5 w-3.5" />
                               {activeCombat.monster.defense}
                             </span>
                             <span className="inline-flex items-center gap-1 text-amber-300" title="One-Time Gold Loot">
-                              <Coins className="h-3 w-3" />
+                              <Coins className="h-3.5 w-3.5" />
                               {activeCombat.monster.goldDrop}
                             </span>
+                            <span className="ml-auto font-black text-rose-200">
+                              {activeCombat.monster.hp}/{activeCombat.monster.maxHp} HP
+                            </span>
+                          </div>
+
+                          <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-slate-800">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-rose-600 via-rose-500 to-amber-400 transition-all duration-300"
+                              style={{ width: `${monsterHpPct}%` }}
+                            />
                           </div>
                         </div>
                       </div>
-
-                      <div className="text-right text-xs font-black tabular-nums text-rose-200">
-                        {activeCombat.monster.hp}/{activeCombat.monster.maxHp}
-                      </div>
-                    </div>
-
-                    <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-slate-800">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-rose-600 via-rose-500 to-amber-400 transition-all duration-300"
-                        style={{
-                          width: `${Math.max(
-                            0,
-                            Math.min(
-                              100,
-                              Math.round(
-                                (activeCombat.monster.hp / Math.max(1, activeCombat.monster.maxHp)) *
-                                  100
-                              )
-                            )
-                          )}%`,
-                        }}
-                      />
                     </div>
                   </div>
-                </div>
-              ) : (
+                );
+              })() : (
                 <div className="absolute inset-x-0 bottom-0 flex items-end justify-between px-4 pb-3">
                   <div className="flex items-center gap-2">
                     {currentTile?.challenges.map((ch) => {
@@ -1668,25 +1725,47 @@ export const DungeonView: React.FC<Props> = ({
                         }`}
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
-                          <span
-                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
-                              ch.cleared
-                                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                                : ch.type === 'combat'
-                                  ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                          {ch.type === 'combat' && ch.monster ? (() => {
+                            const thumbVisual = getEnemyVisual(ch.monster, activeRun.themeId);
+                            return (
+                              <span
+                                className={`relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border ${
+                                  ch.cleared
+                                    ? 'border-emerald-500/40'
+                                    : ch.monster.isBoss
+                                      ? 'border-amber-400/75'
+                                      : 'border-rose-500/45'
+                                }`}
+                                style={{ backgroundImage: thumbVisual.gradientFallback }}
+                              >
+                                <img
+                                  src={thumbVisual.imageUrl}
+                                  alt={ch.monster.name}
+                                  referrerPolicy="no-referrer"
+                                  className={`h-full w-full object-cover ${ch.cleared ? 'opacity-40 grayscale' : ''}`}
+                                />
+                                {ch.cleared && (
+                                  <span className="absolute inset-0 flex items-center justify-center bg-emerald-950/55 text-emerald-300">
+                                    <CheckCircle2 className="h-4 w-4" />
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          })() : (
+                            <span
+                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${
+                                ch.cleared
+                                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                                   : `${st.borderClass} ${st.bgClass} ${st.textClass}`
-                            }`}
-                          >
-                            {ch.cleared ? (
-                              <CheckCircle2 className="h-4 w-4" />
-                            ) : ch.monster?.isBoss ? (
-                              <Crown className="h-4 w-4 text-amber-300" />
-                            ) : ch.type === 'combat' ? (
-                              <Skull className="h-4 w-4" />
-                            ) : (
-                              <StIcon className="h-4 w-4" />
-                            )}
-                          </span>
+                              }`}
+                            >
+                              {ch.cleared ? (
+                                <CheckCircle2 className="h-4 w-4" />
+                              ) : (
+                                <StIcon className="h-4 w-4" />
+                              )}
+                            </span>
+                          )}
                           <div className="min-w-0">
                             <p
                               className={`truncate text-xs font-black ${
@@ -2182,7 +2261,7 @@ export const DungeonView: React.FC<Props> = ({
                     <div className="mt-1.5 flex flex-wrap items-center gap-3.5 text-xs font-bold tabular-nums text-slate-200">
                       <span className="inline-flex items-center gap-1 text-rose-300" title="Gate Boss">
                         <Crown className="h-3.5 w-3.5 text-amber-300" />
-                        {selectedSavedGate?.bossName ?? selectedTheme.boss.name}
+                        {selectedSavedGate?.bossName ?? 'Uncharted Gate Sovereign'}
                       </span>
                       {selectedSavedGate && (
                         <>

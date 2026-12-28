@@ -31,6 +31,11 @@ export const DEFAULT_AVATAR_CONFIG: AvatarConfig = {
   weaponId: 'weapon_wooden_practice',
   cloakId: 'cloak_none',
   title: 'Newly Awakened',
+  skinTone: '#F2CFAF',
+  eyeStyle: 'sharp',
+  faceMark: 'none',
+  headwear: 'none',
+  auraStyle: 'ring',
 };
 
 export const STARTER_GEAR_IDS = [

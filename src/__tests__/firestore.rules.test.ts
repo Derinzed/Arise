@@ -84,6 +84,7 @@ describe('Firestore Security Rules & Blueprint Contract (Security TDD)', () => {
     expect(rules).toContain("affectedKeys().hasOnly(['level', 'stats', 'dungeon', 'updatedAt'])");
     expect(rules).toContain('equipmentType');
     expect(rules).toContain("affectedKeys().hasOnly(['days', 'offDays', 'updatedAt'])");
+    expect(rules).toContain("'skinTone', 'eyeStyle', 'faceMark', 'headwear', 'auraStyle'");
   });
 
   it('validates username and password inputs against Dirty Dozen injection/bounds payloads', () => {

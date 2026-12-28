@@ -121,7 +121,11 @@ service cloud.firestore {
 
     function isValidAvatarMap(avatar) {
       return avatar is map
-        && avatar.keys().hasOnly(['bodyType', 'hairStyle', 'hairColor', 'eyeGlow', 'auraColor', 'armorId', 'weaponId', 'cloakId', 'title'])
+        && avatar.keys().hasOnly([
+          'bodyType', 'hairStyle', 'hairColor', 'eyeGlow', 'auraColor',
+          'armorId', 'weaponId', 'cloakId', 'title',
+          'skinTone', 'eyeStyle', 'faceMark', 'headwear', 'auraStyle'
+        ])
         && avatar.bodyType is string && avatar.bodyType.size() >= 1 && avatar.bodyType.size() <= 32
         && avatar.hairStyle is string && avatar.hairStyle.size() >= 1 && avatar.hairStyle.size() <= 32
         && avatar.hairColor is string && avatar.hairColor.size() >= 1 && avatar.hairColor.size() <= 32
@@ -130,7 +134,12 @@ service cloud.firestore {
         && avatar.armorId is string && avatar.armorId.size() <= 64
         && avatar.weaponId is string && avatar.weaponId.size() <= 64
         && avatar.cloakId is string && avatar.cloakId.size() <= 64
-        && avatar.title is string && avatar.title.size() <= 48;
+        && avatar.title is string && avatar.title.size() <= 48
+        && (!('skinTone' in avatar) || (avatar.skinTone is string && avatar.skinTone.size() >= 1 && avatar.skinTone.size() <= 32))
+        && (!('eyeStyle' in avatar) || (avatar.eyeStyle is string && avatar.eyeStyle.size() >= 1 && avatar.eyeStyle.size() <= 32))
+        && (!('faceMark' in avatar) || (avatar.faceMark is string && avatar.faceMark.size() >= 1 && avatar.faceMark.size() <= 32))
+        && (!('headwear' in avatar) || (avatar.headwear is string && avatar.headwear.size() >= 1 && avatar.headwear.size() <= 32))
+        && (!('auraStyle' in avatar) || (avatar.auraStyle is string && avatar.auraStyle.size() >= 1 && avatar.auraStyle.size() <= 32));
     }
 
     function isValidStringArray(arr, maxLen) {

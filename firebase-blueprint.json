@@ -160,7 +160,8 @@
           "type": "object"
         },
         "avatar": {
-          "type": "object"
+          "type": "object",
+          "description": "Layered anime hunter appearance configuration including bodyType, hairStyle, hairColor, eyeGlow, auraColor, armorId, weaponId, cloakId, title, and optional level-unlocked skinTone, eyeStyle, faceMark, headwear, and auraStyle."
         },
         "unlockedGearIds": {
           "type": "array"

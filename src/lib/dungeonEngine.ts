@@ -9,6 +9,7 @@ import {
 } from '../data/config/abilities';
 import {
   GATE_THEMES,
+  generateFantasyBossName,
   getGateThemeForDepth,
   SHOP_ITEM_BY_ID,
 } from '../data/config/dungeon';
@@ -779,7 +780,8 @@ function buildCombatChallenge(
   depth: number,
   depthScale: number,
   isBoss: boolean,
-  rng: () => number
+  rng: () => number,
+  bossNameOverride?: string
 ): TileChallenge {
   const theme = getGateThemeForDepth(depth) ?? GATE_THEMES[0];
   const statsPool: AbilityStat[] = ['str', 'agi', 'vit', 'end'];
@@ -793,7 +795,7 @@ function buildCombatChallenge(
 
     const monster: DungeonMonster = {
       id: `boss_${depth}`,
-      name: theme.boss.name,
+      name: bossNameOverride || theme.boss.name,
       glyph: theme.boss.glyph,
       isBoss: true,
       hp: bossHp,
@@ -1244,7 +1246,14 @@ export function generateDungeonRun(
         )
       );
       challenges.push(
-        buildCombatChallenge(`ch_${safeDepth}_${challengeSeq++}`, safeDepth, depthScale, true, rng)
+        buildCombatChallenge(
+          `ch_${safeDepth}_${challengeSeq++}`,
+          safeDepth,
+          depthScale,
+          true,
+          rng,
+          generateFantasyBossName(theme.id, seed, safeDepth)
+        )
       );
     } else if (kind === 'treasure') {
       // Uniform Treasure Vault: 2 high-gold exploration challenges + 1 guardian ambush
@@ -1585,7 +1594,7 @@ export function createSavedGateRecord(
   includeActiveRun = true
 ): Omit<SavedDungeonGate, 'createdAt' | 'updatedAt'> {
   let tileCount = 0;
-  let bossName = getGateThemeForDepth(run.depth).boss.name;
+  let bossName = generateFantasyBossName(run.themeId, run.seed, run.depth);
   for (const row of run.grid) {
     for (const tile of row) {
       if (!tile) continue;
